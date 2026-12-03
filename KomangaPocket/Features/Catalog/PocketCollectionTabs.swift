@@ -132,6 +132,7 @@ struct PocketCollectionTabs: View {
 
     var body: some View {
         let warmup = coverWarmupRequest
+        let retryScope = !isDemo && scenePhase == .active && connection.canSyncProgress ? connection.progressScope : nil
         navigation
         .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { closeReader() } })) {
             if let reading { reader(reading) }
@@ -139,6 +140,11 @@ struct PocketCollectionTabs: View {
         .modifier(conflictDialog(inReader: false))
         .environment(\.pocketCoverLoader, coverLoader)
         .task(id: connection.progressScope) { await restoreCatalog() }
+        .task(id: retryScope) {
+            guard let retryScope, !Task.isCancelled, retryScope == connection.progressScope else { return }
+            progress.activate(retryScope)
+            await progress.retryPending(connection: connection)
+        }
         .task(id: warmup, priority: .utility) {
             guard let warmup else { return }
             do {
@@ -159,15 +165,10 @@ struct PocketCollectionTabs: View {
             if !isDemo, !didLoad, connection.libraries != nil { await refreshShelf() }
         }
         .onChange(of: scenePhase) { _, phase in
-            guard !isDemo else { return }
-            if phase == .active {
-                Task {
-                    if connection.connectionError != nil { await connection.refresh() }
-                    await progress.retryPending(connection: connection)
-                    await fetchRecents()
-                }
-            } else if let reading {
-                progress.flush(bookID: reading.chapter.id, connection: connection)
+            guard !isDemo, phase == .active else { return }
+            Task {
+                if connection.connectionError != nil { await connection.refresh() }
+                await fetchRecents()
             }
         }
     }
@@ -273,12 +274,16 @@ struct PocketCollectionTabs: View {
                 return try await pipeline.page(number)
             },
             onClose: closeReader,
+            onSuspend: {
+                guard !isDemo, reading?.id == chapter.id else { return }
+                progress.flush(bookID: chapter.id, connection: connection)
+            },
             onPageRead: { page, complete in
                 guard !isDemo, reading?.id == chapter.id, let scope = connection.progressScope else { return }
                 progress.record(page: page, completed: complete, manga: selection.manga, chapter: chapter, connection: connection)
                 PocketReadingStore().markReadingDay(in: scope)
             },
-            syncStatus: isDemo ? nil : progress.syncStatus(bookID: chapter.id),
+            syncStatus: isDemo ? nil : progress.syncStatus(bookID: chapter.id, canReachServer: connection.canSyncProgress),
             onPreviousChapter: previous.map { previous in { openReader(selection.manga, previous, chapters: readerChapters) } },
             onNextChapter: next.map { next in { openReader(selection.manga, next, chapters: readerChapters) } },
             isBookmarked: isDemo ? nil : { bookmarks.contains($0, in: chapter.id) },
@@ -387,15 +392,22 @@ struct PocketCollectionTabs: View {
 
     private func reload() async {
         guard !isDemo else { return }
-        if connection.libraries == nil { await connection.refresh() }
-        if connection.libraries != nil { await refreshShelf() }
+        if connection.libraries == nil {
+            await connection.refresh()
+            if connection.libraries != nil { await refreshShelf() }
+            return
+        }
+        async let shelf: Void = refreshShelf()
+        if scenePhase == .active, connection.canSyncProgress {
+            await progress.retryPending(connection: connection)
+        }
+        await shelf
     }
 
     private func refreshShelf() async {
         async let catalog: Void = fetchCatalog()
         async let recents: Void = fetchRecents()
-        async let sync: Void = progress.retryPending(connection: connection)
-        _ = await (catalog, recents, sync)
+        _ = await (catalog, recents)
         if let added = try? await connection.recentSeries(.added), !Task.isCancelled { recentlyAdded = added }
         if let updated = try? await connection.recentSeries(.updated), !Task.isCancelled { recentlyUpdated = updated }
         if let topics = try? await connection.collections(), !Task.isCancelled { collections = topics }

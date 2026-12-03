@@ -28,6 +28,8 @@ final class ConnectionModel {
         profile.map { PocketProgressScope(server: $0.baseURL, accountID: $0.account.id) }
     }
 
+    var canSyncProgress: Bool { networkAvailable && libraries != nil }
+
     func restore() async {
         guard !didRestore else { return }
 

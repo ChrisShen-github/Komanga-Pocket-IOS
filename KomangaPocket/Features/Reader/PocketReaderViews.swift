@@ -56,6 +56,7 @@ struct PocketMangaReader: View {
     let isDemo: Bool
     let loadPage: @MainActor (Int) async throws -> PocketArtwork
     let onClose: () -> Void
+    let onSuspend: @MainActor () -> Void
     let onPageRead: @MainActor (Int, Bool) -> Void
     let syncStatus: String?
     let onPreviousChapter: (() -> Void)?
@@ -65,6 +66,7 @@ struct PocketMangaReader: View {
     let onPageVisible: ((Int) -> Void)?
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.scenePhase) private var scenePhase
     private static let modePreferenceKey = "pocket.reader.presentation"
 
     @AppStorage("pocket.reader.presentation") private var storedMode = PocketReaderMode.single.rawValue
@@ -111,6 +113,7 @@ struct PocketMangaReader: View {
         isDemo: Bool,
         loadPage: @escaping @MainActor (Int) async throws -> PocketArtwork,
         onClose: @escaping () -> Void,
+        onSuspend: @escaping @MainActor () -> Void = {},
         onPageRead: @escaping @MainActor (Int, Bool) -> Void = { _, _ in },
         syncStatus: String? = nil,
         onPreviousChapter: (() -> Void)? = nil,
@@ -124,6 +127,7 @@ struct PocketMangaReader: View {
         self.isDemo = isDemo
         self.loadPage = loadPage
         self.onClose = onClose
+        self.onSuspend = onSuspend
         self.onPageRead = onPageRead
         self.syncStatus = syncStatus
         self.onPreviousChapter = onPreviousChapter
@@ -174,7 +178,7 @@ struct PocketMangaReader: View {
 
     var body: some View {
         let currentRequest = request
-        let currentVisible = visiblePage
+        let currentVisible = scenePhase == .active ? visiblePage : nil
 
         ZStack {
             background.paper.ignoresSafeArea()
@@ -204,8 +208,18 @@ struct PocketMangaReader: View {
         .task(id: currentVisible) {
             guard let currentVisible else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, !isClosing, currentVisible == visiblePage else { return }
+            guard !Task.isCancelled, !isClosing, scenePhase == .active, currentVisible == visiblePage else { return }
             reportVisiblePage(currentVisible)
+        }
+        .onChange(of: scenePhase) { previous, current in
+            guard !isClosing else { return }
+            if current == .active {
+                if let visiblePage { latestVisiblePage = visiblePage }
+                return
+            }
+            guard previous == .active else { return }
+            reportLatestVisiblePage()
+            onSuspend()
         }
         .onChange(of: storedMode) { _, value in
             changeMode(PocketReaderMode(rawValue: value) ?? .single)
@@ -551,7 +565,7 @@ struct PocketMangaReader: View {
         guard !isClosing, number != visiblePage else { return }
         visiblePage = number
         guard let number else { return }
-        latestVisiblePage = number
+        if scenePhase == .active { latestVisiblePage = number }
         onPageVisible?(number)
         if canMarkComplete { controlsRequested = true }
     }
@@ -560,6 +574,10 @@ struct PocketMangaReader: View {
         guard lastReportedPage != number else { return }
         lastReportedPage = number
         onPageRead(number, false)
+    }
+
+    private func reportLatestVisiblePage() {
+        if let latestVisiblePage { reportVisiblePage(latestVisiblePage) }
     }
 
     private func markComplete() {
@@ -572,7 +590,7 @@ struct PocketMangaReader: View {
     private func leaveChapter(using action: () -> Void) {
         guard !isClosing else { return }
         isClosing = true
-        if let latestVisiblePage { reportVisiblePage(latestVisiblePage) }
+        reportLatestVisiblePage()
         action()
     }
 

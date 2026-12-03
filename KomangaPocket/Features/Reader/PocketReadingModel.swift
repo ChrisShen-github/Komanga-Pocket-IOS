@@ -12,14 +12,19 @@ final class PocketReadingModel {
     }
 
     private let store: PocketReadingStore
+    private let syncInterval: Duration
     @ObservationIgnored private var scheduled: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private var flushAfterFlight: Set<String> = []
+    @ObservationIgnored private var activation = UUID()
     private(set) var records: [String: PocketReadingRecord] = [:]
     private(set) var conflict: Conflict?
-    private(set) var syncing: Set<String> = []
+    private var failed: Set<String> = []
     private var scope: PocketProgressScope?
 
-    init(store: PocketReadingStore = PocketReadingStore()) {
+    init(store: PocketReadingStore = PocketReadingStore(), syncInterval: Duration = .seconds(15)) {
         self.store = store
+        self.syncInterval = syncInterval
     }
 
     var recent: [PocketReadingRecord] {
@@ -30,9 +35,12 @@ final class PocketReadingModel {
 
     func activate(_ scope: PocketProgressScope?) {
         guard self.scope != scope else { return }
+        activation = UUID()
         for task in scheduled.values { task.cancel() }
         scheduled.removeAll()
-        syncing.removeAll()
+        inFlight.removeAll()
+        flushAfterFlight.removeAll()
+        failed.removeAll()
         conflict = nil
         self.scope = scope
         let saved = scope.map { store.records(scope: $0) } ?? []
@@ -61,7 +69,8 @@ final class PocketReadingModel {
         chapter: PocketChapter,
         connection: ConnectionModel
     ) {
-        guard scope != nil, chapter.pageCount > 0, (1...chapter.pageCount).contains(page) else { return }
+        guard let scope, scope == connection.progressScope,
+              chapter.pageCount > 0, (1...chapter.pageCount).contains(page) else { return }
         let previous = records[chapter.id]
         let isComplete = completed && page == chapter.pageCount
         if previous?.page == page, previous?.completed == isComplete { return }
@@ -72,10 +81,12 @@ final class PocketReadingModel {
         let baseline = keepBaseline ? previous?.baseline : chapter.serverProgress
         let baselineKnown = keepBaseline || chapter.hasServerProgressSnapshot
         let isRereading = !isComplete && (chapter.isRead || baseline?.completed == true)
+        let alreadyAtBaseline = baselineKnown && baseline?.page == page && baseline?.completed == isComplete
+            && previous?.needsSync != true && !inFlight.contains(chapter.id)
         let record = PocketReadingRecord(
             id: chapter.id, mangaID: manga.id, mangaTitle: manga.title, chapterTitle: chapter.title,
             page: page, pageCount: chapter.pageCount, completed: isComplete, updated: .now,
-            baseline: baseline, baselineKnown: baselineKnown, needsSync: !isRereading
+            baseline: baseline, baselineKnown: baselineKnown, needsSync: !isRereading && !alreadyAtBaseline
         )
         save(record)
         if canSync(record) { schedule(bookID: record.id, connection: connection, now: isComplete) }
@@ -87,26 +98,35 @@ final class PocketReadingModel {
     }
 
     func retryPending(connection: ConnectionModel) async {
+        let activation = self.activation
         for record in recent where canSync(record) {
-            if Task.isCancelled || conflict != nil { return }
-            await sync(bookID: record.id, connection: connection)
+            guard !Task.isCancelled, self.activation == activation, connection.canSyncProgress,
+                  conflict == nil else { return }
+            if inFlight.contains(record.id) {
+                flushAfterFlight.insert(record.id)
+                continue
+            }
+            scheduled.removeValue(forKey: record.id)?.cancel()
+            // Finish a started round across scene changes so a successful PATCH can be confirmed.
+            let round = Task(priority: .utility) {
+                guard self.activation == activation else { return }
+                await self.sync(bookID: record.id, connection: connection)
+            }
+            await round.value
         }
     }
 
-    func syncStatus(bookID: String) -> String? {
+    func syncStatus(bookID: String, canReachServer: Bool = true) -> String? {
         if conflict?.id == bookID { return "阅读位置不同" }
-        if syncing.contains(bookID) { return "正在同步阅读进度" }
-        guard let record = records[bookID] else { return nil }
-        if canSync(record) { return "已存到本机，等待同步" }
-        if record.needsSync || (!record.completed && record.baseline?.completed == true) {
-            return "阅读位置已存在本机"
-        }
-        return nil
+        guard let record = records[bookID], canSync(record),
+              !canReachServer || failed.contains(bookID) else { return nil }
+        return "已存到本机，等待同步"
     }
 
     func keepLocal(_ choice: Conflict, connection: ConnectionModel) {
         guard conflict?.id == choice.id, let latest = records[choice.id] else { return }
         conflict = nil
+        failed.remove(choice.id)
         let canUpdateServer = choice.remote?.completed != true || latest.completed
         save(latest.based(on: choice.remote, needsSync: canUpdateServer))
         flush(bookID: latest.id, connection: connection)
@@ -115,6 +135,7 @@ final class PocketReadingModel {
     func useServer(_ choice: Conflict) {
         guard conflict?.id == choice.id, let latest = records[choice.id] else { return }
         conflict = nil
+        failed.remove(choice.id)
         guard let remote = choice.remote, (1...max(1, latest.pageCount)).contains(remote.page) else {
             forget(bookID: latest.id)
             return
@@ -141,51 +162,72 @@ final class PocketReadingModel {
     }
 
     private func schedule(bookID: String, connection: ConnectionModel, now: Bool) {
-        scheduled[bookID]?.cancel()
-        scheduled[bookID] = Task { [weak self] in
-            if !now { try? await Task.sleep(for: .milliseconds(650)) }
-            guard !Task.isCancelled, let self else { return }
+        guard conflict == nil, connection.canSyncProgress, let record = records[bookID], canSync(record) else { return }
+        if inFlight.contains(bookID) {
+            if now { flushAfterFlight.insert(bookID) }
+            return
+        }
+        if scheduled[bookID] != nil && !now { return }
+        scheduled.removeValue(forKey: bookID)?.cancel()
+        let activation = self.activation
+        let interval = failed.contains(bookID) ? max(syncInterval, .seconds(30)) : syncInterval
+        scheduled[bookID] = Task(priority: .utility) { [weak self] in
+            if !now { try? await Task.sleep(for: interval) }
+            guard !Task.isCancelled, let self, self.activation == activation else { return }
             self.scheduled[bookID] = nil
             await self.sync(bookID: bookID, connection: connection)
         }
     }
 
     private func sync(bookID: String, connection: ConnectionModel) async {
-        guard let scope, scope == connection.progressScope, conflict == nil,
-              syncing.insert(bookID).inserted else { return }
-        defer { if self.scope == scope { syncing.remove(bookID) } }
-
-        while let candidate = records[bookID], canSync(candidate), !Task.isCancelled, self.scope == scope {
-            do {
-                let remote = try await connection.readProgress(bookID: bookID, scope: scope)
-                guard self.scope == scope else { return }
-                guard records[bookID] == candidate else { continue }
-
-                switch candidate.syncDecision(for: remote) {
-                case .none:
-                    return
-                case .alreadySynced:
-                    save(candidate.based(on: remote, needsSync: false))
-                case .conflict:
-                    if conflict == nil { conflict = Conflict(record: candidate, remote: remote) }
-                    return
-                case .write:
-                    try await connection.writeProgress(
-                        bookID: bookID, page: candidate.page, completed: candidate.completed, scope: scope
-                    )
-                    let receipt = try await connection.readProgress(bookID: bookID, scope: scope)
-                    guard self.scope == scope, let latest = records[bookID] else { return }
-                    guard let receipt, receipt.page == candidate.page, receipt.completed == candidate.completed else {
-                        if conflict == nil { conflict = Conflict(record: latest, remote: receipt) }
-                        return
-                    }
-                    let changed = latest.page != candidate.page || latest.completed != candidate.completed
-                    save(latest.based(on: receipt, needsSync: changed && latest.needsSync))
+        guard !Task.isCancelled, let scope, scope == connection.progressScope, connection.canSyncProgress,
+              conflict == nil, let initial = records[bookID], canSync(initial), inFlight.insert(bookID).inserted else { return }
+        let activation = self.activation
+        var newerPageNeedsSync = false
+        defer {
+            if self.activation == activation {
+                inFlight.remove(bookID)
+                let flush = flushAfterFlight.remove(bookID) != nil
+                if flush || newerPageNeedsSync {
+                    schedule(bookID: bookID, connection: connection, now: flush && !failed.contains(bookID))
                 }
-            } catch {
-                // The durable record is available on the next foreground retry even if HTTP failed or the app left the screen.
-                return
             }
+        }
+
+        do {
+            let remote = try await connection.readProgress(bookID: bookID, scope: scope)
+            guard !Task.isCancelled, self.activation == activation, scope == connection.progressScope, conflict == nil,
+                  let candidate = records[bookID], canSync(candidate) else { return }
+
+            switch candidate.syncDecision(for: remote) {
+            case .none:
+                return
+            case .alreadySynced:
+                save(candidate.based(on: remote, needsSync: false))
+            case .conflict:
+                if conflict == nil { conflict = Conflict(record: candidate, remote: remote) }
+                return
+            case .write:
+                try await connection.writeProgress(bookID: bookID, page: candidate.page, completed: candidate.completed, scope: scope)
+                guard !Task.isCancelled, self.activation == activation, scope == connection.progressScope else { return }
+                let receipt = try await connection.readProgress(bookID: bookID, scope: scope)
+                guard !Task.isCancelled, self.activation == activation, scope == connection.progressScope,
+                      let latest = records[bookID] else { return }
+                guard let receipt, receipt.page == candidate.page, receipt.completed == candidate.completed else {
+                    if conflict == nil { conflict = Conflict(record: latest, remote: receipt) }
+                    return
+                }
+                let changed = latest.page != candidate.page || latest.completed != candidate.completed
+                newerPageNeedsSync = changed && latest.needsSync
+                save(latest.based(on: receipt, needsSync: newerPageNeedsSync))
+            }
+            failed.remove(bookID)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard self.activation == activation else { return }
+            failed.insert(bookID)
+            newerPageNeedsSync = records[bookID] != initial
         }
     }
 
@@ -202,6 +244,7 @@ final class PocketReadingModel {
     private func forget(bookID: String) {
         guard let scope else { return }
         scheduled.removeValue(forKey: bookID)?.cancel()
+        failed.remove(bookID)
         store.remove(bookID: bookID, scope: scope)
         records.removeValue(forKey: bookID)
     }
