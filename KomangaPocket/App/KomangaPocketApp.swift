@@ -19,6 +19,10 @@ struct KomangaPocketApp: App {
     @State private var isAddingServer = false
     @AppStorage("pocket.appearance") private var appearance: PocketAppearance = .system
 
+    init() {
+        PocketReaderTurnGesture.migrate()
+    }
+
     var body: some Scene {
         let availability = DownloadAvailability(
             scope: demoScreen == nil ? connection.progressScope : nil,

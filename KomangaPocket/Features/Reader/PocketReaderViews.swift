@@ -74,10 +74,10 @@ struct PocketMangaReader: View {
     @AppStorage("pocket.reader.background") private var storedBackground = PocketReaderBackground.dark.rawValue
     @AppStorage("pocket.reader.brightness") private var brightness = 1.0
     @AppStorage("pocket.reader.rightToLeft") private var isRightToLeft = true
-    @AppStorage("pocket.reader.swipeTurnsPages") private var swipeTurnsPages = true
+    @AppStorage(PocketReaderTurnGesture.storageKey) private var turnGesture = PocketReaderTurnGesture.swipe
     @AppStorage("pocket.reader.swipeDirection") private var storedSwipeDirection = PocketReaderTurnDirection.following.rawValue
-    @AppStorage("pocket.reader.edgeTapTurnsPages") private var edgeTapTurnsPages = true
     @AppStorage("pocket.reader.edgeTapDirection") private var storedEdgeDirection = PocketReaderTurnDirection.following.rawValue
+    @AppStorage(PocketReaderTapWidth.storageKey) private var configuredEdgeTapWidth = PocketReaderTapWidth.narrow
     @AppStorage("pocket.reader.progressDirection") private var storedProgressDirection = PocketReaderProgressDirection.leftToRight.rawValue
     @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var mode: PocketReaderMode
@@ -87,6 +87,8 @@ struct PocketMangaReader: View {
     @State private var revision = 0
     @State private var pageState: PageState = .loading
     @State private var imageCache = PocketReaderImageCache()
+    @State private var swipePreviewDemand: SwipePreviewDemand?
+    @State private var swipePreviewPages = Set<Int>()
     @State private var controlsRequested = false
     @State private var settingsPresented = false
     @State private var visiblePage: Int?
@@ -99,6 +101,16 @@ struct PocketMangaReader: View {
         let pages: [Int]
         let revision: Int
         let mode: PocketReaderMode
+    }
+
+    private struct SwipePreviewDemand {
+        let anchor: PageRequest
+        let target: Int
+    }
+
+    private struct SwipePreviewRequest: Hashable {
+        let anchor: PageRequest
+        let pages: [Int]
     }
 
     private enum PageState {
@@ -152,7 +164,27 @@ struct PocketMangaReader: View {
         PageRequest(pages: mode.pages(containing: pageNumber, total: chapter.pageCount), revision: revision, mode: mode)
     }
 
+    private var swipePreviewRequest: SwipePreviewRequest? {
+        guard turnGesture == .swipe, mode != .vertical, chapter.pageCount > 0,
+              case .ready(let anchor, _) = pageState, anchor == request else { return nil }
+        let preferred = swipePreviewDemand.flatMap { $0.anchor == anchor ? $0.target : nil }
+        var targets: [Int] = preferred.map { [$0] } ?? []
+        if readAheadPages > 0 {
+            for offset in [1, -1] {
+                let target = pageTurnTarget(offset)
+                if (1...chapter.pageCount).contains(target), target != preferred {
+                    targets.append(target)
+                }
+            }
+        }
+        return SwipePreviewRequest(anchor: anchor, pages: targets.flatMap {
+            mode.pages(containing: $0, total: chapter.pageCount)
+        })
+    }
+
     private var fit: PocketReaderFit { PocketReaderFit(rawValue: storedFit) ?? .automatic }
+
+    private var edgeTapWidth: PocketReaderTapWidth { turnGesture == .tap ? configuredEdgeTapWidth : .narrow }
 
     private var background: PocketReaderBackground { PocketReaderBackground(rawValue: storedBackground) ?? .dark }
 
@@ -179,6 +211,7 @@ struct PocketMangaReader: View {
     var body: some View {
         let currentRequest = request
         let currentVisible = scenePhase == .active ? visiblePage : nil
+        let previewRequest = swipePreviewRequest
 
         ZStack {
             background.paper.ignoresSafeArea()
@@ -190,7 +223,10 @@ struct PocketMangaReader: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
-
+                // Keep the reader viewport fixed when the status bar changes the safe area.
+                .ignoresSafeArea(.container, edges: .vertical)
+        }
+        .overlay {
             if controlsVisible {
                 VStack(spacing: 0) {
                     readerHeader
@@ -204,6 +240,10 @@ struct PocketMangaReader: View {
         .persistentSystemOverlays(controlsVisible ? .visible : .hidden)
         .task(id: currentRequest) {
             if currentRequest.mode != .vertical { await fetchPages(currentRequest) }
+        }
+        .task(id: previewRequest, priority: .utility) {
+            guard let previewRequest else { return }
+            await prepareSwipePreview(previewRequest)
         }
         .task(id: currentVisible) {
             guard let currentVisible else { return }
@@ -252,8 +292,12 @@ struct PocketMangaReader: View {
             PocketZoomablePage(
                 images: isRightToLeft ? Array(images.reversed()) : images,
                 fit: fit,
-                allowsPageSwipe: swipeTurnsPages,
+                allowsPageSwipe: turnGesture == .swipe,
+                edgeTapWidth: edgeTapWidth,
+                leftSwipePreview: swipePreview(movesRight: false),
+                rightSwipePreview: swipePreview(movesRight: true),
                 onTap: handlePageTap,
+                onSwipePreview: requestSwipePreview,
                 onSwipe: handlePageSwipe
             )
             .accessibilityElement()
@@ -270,7 +314,9 @@ struct PocketMangaReader: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .onTapGesture(coordinateSpace: .local) { point in
-                        if case .center = PocketPageTapRegion.region(at: point.x, width: page.size.width) {
+                        if case .center = PocketPageTapRegion.region(
+                            at: point.x, width: page.size.width, edgeWidth: edgeTapWidth
+                        ) {
                             controlsRequested.toggle()
                         }
                     }
@@ -383,28 +429,7 @@ struct PocketMangaReader: View {
                         Text("从右向左").tag(true)
                         Text("从左向右").tag(false)
                     }
-                    Toggle("左右滑动翻页", isOn: $swipeTurnsPages)
-                        .accessibilityIdentifier("reader-pref-swipe")
-                    if swipeTurnsPages {
-                        Picker("滑动前进方向", selection: $storedSwipeDirection) {
-                            Text(isRightToLeft ? "随阅读方向（右滑到下一页）" : "随阅读方向（左滑到下一页）")
-                                .tag(PocketReaderTurnDirection.following.rawValue)
-                            Text("左滑到下一页").tag(PocketReaderTurnDirection.left.rawValue)
-                            Text("右滑到下一页").tag(PocketReaderTurnDirection.right.rawValue)
-                        }
-                        .accessibilityIdentifier("reader-pref-swipe-direction")
-                    }
-                    Toggle("点击边缘翻页", isOn: $edgeTapTurnsPages)
-                        .accessibilityIdentifier("reader-pref-edge")
-                    if edgeTapTurnsPages {
-                        Picker("点按前进区域", selection: $storedEdgeDirection) {
-                            Text(isRightToLeft ? "随阅读方向（点左侧到下一页）" : "随阅读方向（点右侧到下一页）")
-                                .tag(PocketReaderTurnDirection.following.rawValue)
-                            Text("点左侧到下一页").tag(PocketReaderTurnDirection.left.rawValue)
-                            Text("点右侧到下一页").tag(PocketReaderTurnDirection.right.rawValue)
-                        }
-                        .accessibilityIdentifier("reader-pref-edge-direction")
-                    }
+                    PocketReaderTurnGestureSettings(isRightToLeft: isRightToLeft)
                 } header: {
                     Text("单页与双页翻页")
                 } footer: {
@@ -510,17 +535,47 @@ struct PocketMangaReader: View {
     }
 
     private func turnFromEdge(right: Bool) {
-        guard edgeTapTurnsPages else { return }
+        guard turnGesture == .tap else { return }
         let direction = PocketReaderTurnDirection(rawValue: storedEdgeDirection) ?? .following
         let advances = direction.advances(onRight: right, defaultRight: !isRightToLeft)
         jump(to: pageTurnTarget(advances ? 1 : -1))
     }
 
-    private func handlePageSwipe(_ movesRight: Bool) {
-        guard swipeTurnsPages else { return }
+    private func swipeTarget(movesRight: Bool) -> Int? {
+        guard turnGesture == .swipe, chapter.pageCount > 0 else { return nil }
         let direction = PocketReaderTurnDirection(rawValue: storedSwipeDirection) ?? .following
         let advances = direction.advances(onRight: movesRight, defaultRight: isRightToLeft)
-        jump(to: pageTurnTarget(advances ? 1 : -1))
+        let target = pageTurnTarget(advances ? 1 : -1)
+        return (1...chapter.pageCount).contains(target) ? target : nil
+    }
+
+    private func requestSwipePreview(_ movesRight: Bool) {
+        guard let target = swipeTarget(movesRight: movesRight) else { return }
+        swipePreviewDemand = SwipePreviewDemand(anchor: request, target: target)
+    }
+
+    private func swipePreview(movesRight: Bool) -> [UIImage]? {
+        guard let target = swipeTarget(movesRight: movesRight) else { return nil }
+        let pages = mode.pages(containing: target, total: chapter.pageCount)
+        let images = pages.compactMap { number in
+            swipePreviewPages.contains(number) ? imageCache.image(for: number) : nil
+        }
+        guard images.count == pages.count else { return [] }
+        return isRightToLeft ? Array(images.reversed()) : images
+    }
+
+    private func prepareSwipePreview(_ previewRequest: SwipePreviewRequest) async {
+        guard !isClosing, !Task.isCancelled, request == previewRequest.anchor else { return }
+        swipePreviewPages.formIntersection(Set(previewRequest.pages))
+        for number in previewRequest.pages {
+            let image = try? await loadImage(number)
+            guard !isClosing, !Task.isCancelled, request == previewRequest.anchor else { return }
+            if image != nil { swipePreviewPages.insert(number) }
+        }
+    }
+
+    private func handlePageSwipe(_ movesRight: Bool) {
+        if let target = swipeTarget(movesRight: movesRight) { jump(to: target) }
     }
 
     private func jump(to number: Int) {

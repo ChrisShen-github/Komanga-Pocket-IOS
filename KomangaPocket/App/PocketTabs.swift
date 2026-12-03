@@ -95,6 +95,7 @@ struct PocketAccountView: View {
                             ForEach(PocketReaderFit.allCases) { Text($0.title).tag($0.rawValue) }
                         }
                         Toggle("从右向左阅读", isOn: $rightToLeft)
+                        PocketReaderTurnGestureSettings(isRightToLeft: rightToLeft)
                         Picker("提前加载", selection: $readAheadPages) {
                             ForEach(PocketReadAhead.allCases, id: \.rawValue) { option in
                                 if option == .off { Text("关闭").tag(option.rawValue) }

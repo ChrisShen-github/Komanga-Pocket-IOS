@@ -249,7 +249,7 @@ private struct PocketVerticalPage: View {
         .clipped()
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .local) { point in
-            if case .center = PocketPageTapRegion.region(at: point.x, width: viewportWidth) { onTap() }
+            if case .center = PocketPageTapRegion.region(at: point.x, width: viewportWidth, edgeWidth: .wide) { onTap() }
         }
         .background {
             GeometryReader { item in
@@ -283,9 +283,10 @@ enum PocketPageTapRegion {
     case center
     case right
 
-    static func region(at x: CGFloat, width: CGFloat) -> Self {
-        if x < width * 0.27 { return .left }
-        if x > width * 0.73 { return .right }
+    static func region(at x: CGFloat, width: CGFloat, edgeWidth: PocketReaderTapWidth) -> Self {
+        let edge = width * edgeWidth.fraction
+        if x < edge { return .left }
+        if x > width - edge { return .right }
         return .center
     }
 }
@@ -294,7 +295,11 @@ struct PocketZoomablePage: UIViewRepresentable {
     let images: [UIImage]
     let fit: PocketReaderFit
     let allowsPageSwipe: Bool
+    let edgeTapWidth: PocketReaderTapWidth
+    let leftSwipePreview: [UIImage]?
+    let rightSwipePreview: [UIImage]?
     let onTap: (PocketPageTapRegion) -> Void
+    let onSwipePreview: (Bool) -> Void
     let onSwipe: (Bool) -> Void
 
     func makeUIView(context: Context) -> PocketPageScrollView {
@@ -303,17 +308,23 @@ struct PocketZoomablePage: UIViewRepresentable {
 
     func updateUIView(_ scrollView: PocketPageScrollView, context: Context) {
         scrollView.allowsPageSwipe = allowsPageSwipe
+        scrollView.edgeTapWidth = edgeTapWidth
         scrollView.onPageTap = onTap
+        scrollView.onSwipePreview = onSwipePreview
         scrollView.onPageSwipe = onSwipe
         scrollView.setContent(images, fit: fit)
+        scrollView.setSwipePreviews(left: leftSwipePreview, right: rightSwipePreview)
     }
 }
 
 final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     var onPageTap: ((PocketPageTapRegion) -> Void)?
+    var onSwipePreview: ((Bool) -> Void)?
     var onPageSwipe: ((Bool) -> Void)?
+    var edgeTapWidth = PocketReaderTapWidth.narrow
     var allowsPageSwipe = true {
         didSet {
+            if !allowsPageSwipe, swipePresentation != nil { resetSwipePresentation() }
             let enable = allowsPageSwipe && !isZooming
             if pageSwipe.isEnabled != enable { pageSwipe.isEnabled = enable }
         }
@@ -326,6 +337,24 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     private var images: [UIImage] = []
     private var fit: PocketReaderFit = .automatic
     private var fittedViewport = CGSize.zero
+    private var leftSwipePreview: [UIImage]?
+    private var rightSwipePreview: [UIImage]?
+    private var swipePresentation: SwipePresentation?
+    private var swipeAnimator: UIViewPropertyAnimator?
+
+    @MainActor
+    private final class SwipePresentation {
+        let overlay: UIView
+        let currentPanel: UIView
+        var neighborPanel: UIView?
+        var movesRight: Bool?
+        var translation: CGFloat = 0
+
+        init(overlay: UIView, currentPanel: UIView) {
+            self.overlay = overlay
+            self.currentPanel = currentPanel
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -358,6 +387,7 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
         let sameImages = images.count == newImages.count
             && zip(images, newImages).allSatisfy { $0.0 === $0.1 }
         guard !sameImages || fit != newFit else { return }
+        resetSwipePresentation()
         images = newImages
         fit = newFit
         for (index, view) in pageViews.enumerated() {
@@ -367,30 +397,40 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
         setNeedsLayout()
     }
 
+    func setSwipePreviews(left: [UIImage]?, right: [UIImage]?) {
+        let movesRight = swipePresentation?.movesRight
+        let previous = movesRight.flatMap { swipePreview(movesRight: $0)?.map(ObjectIdentifier.init) }
+        leftSwipePreview = left
+        rightSwipePreview = right
+
+        if let movesRight, let neighbor = swipePresentation?.neighborPanel,
+           let preview = swipePreview(movesRight: movesRight), previous != preview.map(ObjectIdentifier.init) {
+            fillSwipePanel(neighbor, with: preview)
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let viewport = bounds.size
+        if let presentation = swipePresentation {
+            if viewport == presentation.overlay.bounds.size {
+                if presentation.overlay.frame.origin != bounds.origin {
+                    presentation.overlay.frame.origin = bounds.origin
+                }
+            } else {
+                resetSwipePresentation()
+            }
+        }
         guard viewport != fittedViewport, viewport.width > 0, viewport.height > 0,
-              let height = images.map(\.size.height).max(), height > 0 else { return }
-
-        let widths = images.map { $0.size.width / max(1, $0.size.height) * height }
-        let width = widths.reduce(0, +)
-        guard width > 0 else { return }
+              let layout = fittedLayout(for: images, viewport: viewport) else { return }
         let previousScale = fittedViewport == .zero ? minimumZoomScale : zoomScale
         let focus = focusedPoint
         fittedViewport = viewport
         setZoomScale(minimumZoomScale, animated: false)
-        let fitScale: CGFloat
-        switch fit {
-        case .automatic: fitScale = min(viewport.width / width, viewport.height / height)
-        case .width: fitScale = viewport.width / width
-        case .height: fitScale = viewport.height / height
-        }
-        spread.frame = CGRect(x: 0, y: 0, width: width * fitScale, height: height * fitScale)
+        spread.frame = CGRect(origin: .zero, size: layout.size)
         var x = CGFloat.zero
-        for (view, naturalWidth) in zip(pageViews, widths) {
-            let pageWidth = naturalWidth * fitScale
-            view.frame = CGRect(x: x, y: 0, width: pageWidth, height: spread.frame.height)
+        for (view, pageWidth) in zip(pageViews, layout.widths) {
+            view.frame = CGRect(x: x, y: 0, width: pageWidth, height: layout.size.height)
             x += pageWidth
         }
         contentSize = spread.frame.size
@@ -406,6 +446,7 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
+        resetSwipePresentation()
         pageSwipe.isEnabled = false
         pageTap.isEnabled = false
     }
@@ -420,11 +461,27 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         let velocity = pageSwipe.velocity(in: self)
-        return allowsPageSwipe && canTurnPages && abs(velocity.x) > abs(velocity.y)
+        return allowsPageSwipe && canTurnPages && swipePresentation == nil
+            && (leftSwipePreview != nil || rightSwipePreview != nil) && abs(velocity.x) > abs(velocity.y)
     }
 
     private var canTurnPages: Bool {
         !isZooming && zoomScale <= minimumZoomScale + 0.01 && contentSize.width <= bounds.width + 1
+    }
+
+    private func fittedLayout(for images: [UIImage], viewport: CGSize) -> (widths: [CGFloat], size: CGSize)? {
+        guard let height = images.map(\.size.height).max(), height > 0 else { return nil }
+        let widths = images.map { $0.size.width / max(1, $0.size.height) * height }
+        let width = widths.reduce(0, +)
+        guard width > 0 else { return nil }
+
+        let scale: CGFloat
+        switch fit {
+        case .automatic: scale = min(viewport.width / width, viewport.height / height)
+        case .width: scale = viewport.width / width
+        case .height: scale = viewport.height / height
+        }
+        return (widths.map { $0 * scale }, CGSize(width: width * scale, height: height * scale))
     }
 
     private var focusedPoint: CGPoint? {
@@ -453,8 +510,12 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func tappedPage(_ tap: UITapGestureRecognizer) {
-        guard tap.state == .ended, !isZooming, bounds.width > 0 else { return }
-        let region = PocketPageTapRegion.region(at: tap.location(in: self).x - bounds.minX, width: bounds.width)
+        guard tap.state == .ended, !isZooming, swipePresentation == nil, bounds.width > 0 else { return }
+        let region = PocketPageTapRegion.region(
+            at: tap.location(in: self).x - bounds.minX,
+            width: bounds.width,
+            edgeWidth: edgeTapWidth
+        )
         if case .center = region {
             onPageTap?(.center)
         } else if canTurnPages {
@@ -463,9 +524,138 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func swipedPage(_ swipe: UIPanGestureRecognizer) {
-        guard swipe.state == .ended, allowsPageSwipe, canTurnPages else { return }
         let shift = swipe.translation(in: self)
-        guard abs(shift.x) > 40, abs(shift.x) > abs(shift.y) * 1.3 else { return }
-        onPageSwipe?(shift.x > 0)
+        switch swipe.state {
+        case .began:
+            beginSwipePresentation()
+            updateSwipePresentation(translation: shift.x)
+        case .changed:
+            updateSwipePresentation(translation: shift.x)
+        case .ended:
+            updateSwipePresentation(translation: shift.x)
+            settleSwipe(velocity: swipe.velocity(in: self).x, canCommit: allowsPageSwipe && canTurnPages)
+        case .cancelled, .failed:
+            settleSwipe(velocity: 0, canCommit: false)
+        default:
+            break
+        }
+    }
+
+    private func swipePreview(movesRight: Bool) -> [UIImage]? {
+        movesRight ? rightSwipePreview : leftSwipePreview
+    }
+
+    private func beginSwipePresentation() {
+        guard canTurnPages, bounds.width > 0, bounds.height > 0 else { return }
+        let overlay = UIView(frame: bounds)
+        overlay.isUserInteractionEnabled = false
+        overlay.accessibilityElementsHidden = true
+        overlay.clipsToBounds = true
+
+        let current = UIView(frame: overlay.bounds)
+        current.clipsToBounds = true
+        for page in pageViews {
+            guard let image = page.image else { continue }
+            let copy = UIImageView(image: image)
+            copy.contentMode = page.contentMode
+            copy.frame = page.convert(page.bounds, to: self).offsetBy(dx: -bounds.minX, dy: -bounds.minY)
+            current.addSubview(copy)
+        }
+        overlay.addSubview(current)
+        addSubview(overlay)
+        spread.isHidden = true
+        swipePresentation = SwipePresentation(overlay: overlay, currentPanel: current)
+    }
+
+    private func updateSwipePresentation(translation: CGFloat) {
+        guard let presentation = swipePresentation, swipeAnimator == nil else { return }
+        if translation != 0 {
+            let movesRight = translation > 0
+            if presentation.movesRight != movesRight {
+                presentation.movesRight = movesRight
+                presentation.neighborPanel?.removeFromSuperview()
+                presentation.neighborPanel = nil
+                if let preview = swipePreview(movesRight: movesRight) {
+                    let panel = UIView(frame: presentation.overlay.bounds)
+                    panel.clipsToBounds = true
+                    fillSwipePanel(panel, with: preview)
+                    presentation.overlay.insertSubview(panel, belowSubview: presentation.currentPanel)
+                    presentation.neighborPanel = panel
+                    onSwipePreview?(movesRight)
+                }
+            }
+        }
+        let width = presentation.overlay.bounds.width
+        let distance = min(max(translation, -width), width)
+        positionSwipe(presentation, at: presentation.neighborPanel == nil ? distance * 0.18 : distance)
+    }
+
+    private func fillSwipePanel(_ panel: UIView, with images: [UIImage]) {
+        panel.subviews.forEach { $0.removeFromSuperview() }
+        guard let layout = fittedLayout(for: images, viewport: panel.bounds.size) else { return }
+        var x = max(0, (panel.bounds.width - layout.size.width) / 2)
+        let y = max(0, (panel.bounds.height - layout.size.height) / 2)
+        for (image, width) in zip(images, layout.widths) {
+            let page = UIImageView(image: image)
+            page.contentMode = .scaleAspectFit
+            page.frame = CGRect(x: x, y: y, width: width, height: layout.size.height)
+            panel.addSubview(page)
+            x += width
+        }
+    }
+
+    private func positionSwipe(_ presentation: SwipePresentation, at translation: CGFloat) {
+        presentation.translation = translation
+        presentation.currentPanel.transform = CGAffineTransform(translationX: translation, y: 0)
+        if let neighbor = presentation.neighborPanel, let movesRight = presentation.movesRight {
+            let width = presentation.overlay.bounds.width
+            neighbor.transform = CGAffineTransform(translationX: translation + (movesRight ? -width : width), y: 0)
+        }
+    }
+
+    private func settleSwipe(velocity: CGFloat, canCommit: Bool) {
+        guard let presentation = swipePresentation, swipeAnimator == nil else { return }
+        let width = presentation.overlay.bounds.width
+        let distance = abs(presentation.translation)
+        let movesRight = presentation.movesRight == true
+        let speedTowardTarget = velocity * (movesRight ? 1 : -1)
+        let fastRelease = distance >= min(24, width * 0.15) && speedTowardTarget >= 650
+        let commits = canCommit && presentation.neighborPanel != nil && swipePreview(movesRight: movesRight) != nil
+            && onPageSwipe != nil
+            && (distance >= width * 0.30 || fastRelease)
+        let destination: CGFloat = commits ? (movesRight ? width : -width) : 0
+
+        if UIAccessibility.isReduceMotionEnabled {
+            positionSwipe(presentation, at: destination)
+            finishSwipe(presentation, committedDirection: commits ? movesRight : nil)
+            return
+        }
+        let animator = UIViewPropertyAnimator(duration: 0.23, curve: .easeOut) { [weak self] in
+            self?.positionSwipe(presentation, at: destination)
+        }
+        animator.addCompletion { [weak self] _ in
+            self?.finishSwipe(presentation, committedDirection: commits ? movesRight : nil)
+        }
+        swipeAnimator = animator
+        animator.startAnimation()
+    }
+
+    private func finishSwipe(_ presentation: SwipePresentation, committedDirection: Bool?) {
+        guard swipePresentation === presentation else { return }
+        swipeAnimator = nil
+        if let committedDirection, let onPageSwipe {
+            // Keep the incoming page visible until SwiftUI supplies the new page content.
+            onPageSwipe(committedDirection)
+        } else {
+            resetSwipePresentation()
+        }
+    }
+
+    private func resetSwipePresentation() {
+        swipeAnimator?.stopAnimation(true)
+        swipeAnimator = nil
+        swipePresentation?.overlay.removeFromSuperview()
+        swipePresentation = nil
+        spread.isHidden = false
     }
 }

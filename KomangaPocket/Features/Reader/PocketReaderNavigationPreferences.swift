@@ -14,6 +14,90 @@ enum PocketReaderTurnDirection: String {
     }
 }
 
+enum PocketReaderTurnGesture: String, CaseIterable, Hashable {
+    case swipe
+    case tap
+    case off
+
+    static let storageKey = "pocket.reader.turnGesture"
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .swipe: "滑动"
+        case .tap: "点按"
+        case .off: "关闭"
+        }
+    }
+
+    static func migrate(from defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: storageKey) == nil else { return }
+
+        let swipeKey = "pocket.reader.swipeTurnsPages"
+        let tapKey = "pocket.reader.edgeTapTurnsPages"
+        let wasSwiping = defaults.object(forKey: swipeKey) == nil || defaults.bool(forKey: swipeKey)
+        let wasTapping = defaults.object(forKey: tapKey) == nil || defaults.bool(forKey: tapKey)
+        let gesture: Self = wasSwiping ? .swipe : (wasTapping ? .tap : .off)
+        defaults.set(gesture.rawValue, forKey: storageKey)
+    }
+}
+
+enum PocketReaderTapWidth: Int, CaseIterable, Hashable {
+    case veryNarrow = 10
+    case narrow = 15
+    case medium = 20
+    case wide = 27
+
+    static let storageKey = "pocket.reader.edgeTapWidth"
+
+    var fraction: CGFloat { CGFloat(rawValue) / 100 }
+}
+
+struct PocketReaderTurnGestureSettings: View {
+    let isRightToLeft: Bool
+
+    @AppStorage(PocketReaderTurnGesture.storageKey) private var gesture = PocketReaderTurnGesture.swipe
+    @AppStorage(PocketReaderTapWidth.storageKey) private var tapWidth = PocketReaderTapWidth.narrow
+    @AppStorage("pocket.reader.swipeDirection") private var swipeDirection = PocketReaderTurnDirection.following.rawValue
+    @AppStorage("pocket.reader.edgeTapDirection") private var tapDirection = PocketReaderTurnDirection.following.rawValue
+
+    var body: some View {
+        Picker("翻页手势", selection: $gesture) {
+            ForEach(PocketReaderTurnGesture.allCases, id: \.self) { option in
+                Text(option.title).tag(option)
+            }
+        }
+        .accessibilityIdentifier("reader-pref-turn-gesture")
+
+        switch gesture {
+        case .swipe:
+            Picker("滑动前进方向", selection: $swipeDirection) {
+                Text(isRightToLeft ? "随阅读方向（右滑到下一页）" : "随阅读方向（左滑到下一页）")
+                    .tag(PocketReaderTurnDirection.following.rawValue)
+                Text("左滑到下一页").tag(PocketReaderTurnDirection.left.rawValue)
+                Text("右滑到下一页").tag(PocketReaderTurnDirection.right.rawValue)
+            }
+            .accessibilityIdentifier("reader-pref-swipe-direction")
+        case .tap:
+            Picker("点按前进区域", selection: $tapDirection) {
+                Text(isRightToLeft ? "随阅读方向（点左侧到下一页）" : "随阅读方向（点右侧到下一页）")
+                    .tag(PocketReaderTurnDirection.following.rawValue)
+                Text("点左侧到下一页").tag(PocketReaderTurnDirection.left.rawValue)
+                Text("点右侧到下一页").tag(PocketReaderTurnDirection.right.rawValue)
+            }
+            .accessibilityIdentifier("reader-pref-edge-direction")
+
+            Picker("边缘点按宽度", selection: $tapWidth) {
+                ForEach(PocketReaderTapWidth.allCases, id: \.self) { width in
+                    Text("每侧 \(width.rawValue)%").tag(width)
+                }
+            }
+            .accessibilityIdentifier("reader-pref-edge-width")
+        case .off:
+            EmptyView()
+        }
+    }
+}
+
 enum PocketReaderProgressDirection: String {
     case leftToRight
     case rightToLeft
