@@ -2,12 +2,14 @@ import SwiftUI
 
 struct PocketAccountView: View {
     let connection: ConnectionModel
-    let profile: ServerProfile
+    let profile: ServerProfile?
     @Binding var appearance: PocketAppearance
     let records: [PocketReadingRecord]
     let favorites: PocketFavoritesModel
     let onReadHistory: (PocketReadingRecord) -> Void
     let onReadDownload: (PocketManga, PocketChapter) -> Void
+    let onAddServer: () -> Void
+    let onShowDemo: (() -> Void)?
 
     @AppStorage("pocket.reader.rightToLeft") private var rightToLeft = true
     @AppStorage("pocket.reader.presentation") private var readerMode = PocketReaderMode.single.rawValue
@@ -24,38 +26,53 @@ struct PocketAccountView: View {
     var body: some View {
         Form {
             Section("Komga 服务器") {
-                if let current = connection.savedServers.first(where: { $0.id == connection.activeServerID }) {
-                    LabeledContent("当前服务器", value: current.displayName)
+                if let profile {
+                    if let current = connection.savedServers.first(where: { $0.id == connection.activeServerID }) {
+                        LabeledContent("当前服务器", value: current.displayName)
+                    }
+                    LabeledContent("账号", value: profile.account.email)
+                    LabeledContent("连接状态", value: connectionStatus)
+                    if let error = connection.connectionError {
+                        Text(error).font(.footnote).foregroundStyle(PocketTheme.errorInk)
+                    }
+                    if connection.libraries != nil, !profile.account.canStreamPages {
+                        Text("当前账号缺少逐页阅读权限。").foregroundStyle(PocketTheme.errorInk)
+                    }
+                    NavigationLink("管理服务器") { PocketServersView(connection: connection) }
+                    Button("检查连接") { Task { await connection.refresh() } }
+                        .disabled(connection.isWorking)
+                } else {
+                    Button("添加 Komga 服务器", systemImage: "plus", action: onAddServer)
+                        .accessibilityIdentifier("add-komga-from-account")
+                        .disabled(connection.isWorking)
+                    if !connection.savedServers.isEmpty {
+                        NavigationLink("管理服务器") { PocketServersView(connection: connection) }
+                    }
+                    if let onShowDemo {
+                        Button("浏览演示漫画库", action: onShowDemo)
+                            .disabled(connection.isWorking)
+                    }
                 }
-                LabeledContent("账号", value: profile.account.email)
-                LabeledContent("连接状态", value: connectionStatus)
-                if let error = connection.connectionError {
-                    Text(error).font(.footnote).foregroundStyle(PocketTheme.errorInk)
-                }
-                if connection.libraries != nil, !profile.account.canStreamPages {
-                    Text("当前账号缺少逐页阅读权限。").foregroundStyle(PocketTheme.errorInk)
-                }
-                NavigationLink("管理服务器") { PocketServersView(connection: connection) }
-                Button("检查连接") { Task { await connection.refresh() } }
-                    .disabled(connection.isWorking)
             }
             .listRowBackground(PocketTheme.paper)
 
-            Section("阅读") {
-                NavigationLink("阅读历史") { PocketHistoryView(records: records, onOpen: onReadHistory) }
-                if let scope = connection.progressScope {
-                    NavigationLink("阅读统计") {
-                        PocketStatisticsView(records: records, days: PocketReadingStore().readingDays(in: scope))
+            if profile != nil {
+                Section("阅读") {
+                    NavigationLink("阅读历史") { PocketHistoryView(records: records, onOpen: onReadHistory) }
+                    if let scope = connection.progressScope {
+                        NavigationLink("阅读统计") {
+                            PocketStatisticsView(records: records, days: PocketReadingStore().readingDays(in: scope))
+                        }
                     }
+                    NavigationLink("下载") {
+                        PocketDownloadsView(model: connection.downloads, loadPage: { chapter, number in
+                            try await connection.downloadPage(chapter, number: number)
+                        }, onOpen: onReadDownload)
+                    }
+                    Button("我的收藏") { showsFavorites = true }
                 }
-                NavigationLink("下载") {
-                    PocketDownloadsView(model: connection.downloads, loadPage: { chapter, number in
-                        try await connection.downloadPage(chapter, number: number)
-                    }, onOpen: onReadDownload)
-                }
-                Button("我的收藏") { showsFavorites = true }
+                .listRowBackground(PocketTheme.paper)
             }
-            .listRowBackground(PocketTheme.paper)
 
             Section("设置") {
                 NavigationLink("外观") {
@@ -160,18 +177,7 @@ private struct PocketServersView: View {
         .background(PocketTheme.canvas)
         .navigationTitle("服务器")
         .sheet(isPresented: $isAdding) {
-            NavigationStack {
-                OnboardingView(initialAddress: "", isConnecting: connection.isWorking,
-                               errorMessage: connection.signInError) { address, credentials in
-                    Task {
-                        if await connection.connect(address: address, credentials: credentials) { isAdding = false }
-                    }
-                }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { isAdding = false } }
-                }
-            }
+            PocketServerConnectionSheet(connection: connection, initialAddress: "")
         }
         .alert("服务器名称", isPresented: Binding(
             get: { selectedForRename != nil }, set: { if !$0 { selectedForRename = nil } }

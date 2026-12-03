@@ -23,6 +23,8 @@ struct PocketCollectionTabs: View {
     @Binding var appearance: PocketAppearance
     private let demoScreen: PocketDemoScreen?
     private let onExitDemo: () -> Void
+    private let onAddServer: () -> Void
+    private let onShowDemo: (() -> Void)?
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -58,13 +60,17 @@ struct PocketCollectionTabs: View {
         profile: ServerProfile?,
         appearance: Binding<PocketAppearance>,
         demoScreen: PocketDemoScreen? = nil,
-        onExitDemo: @escaping () -> Void = {}
+        onExitDemo: @escaping () -> Void,
+        onAddServer: @escaping () -> Void,
+        onShowDemo: (() -> Void)?
     ) {
         self.connection = connection
         self.profile = profile
         _appearance = appearance
         self.demoScreen = demoScreen
         self.onExitDemo = onExitDemo
+        self.onAddServer = onAddServer
+        self.onShowDemo = onShowDemo
         let initialTab: Tab = switch demoScreen {
         case .library, .detail: .library
         case .me: .me
@@ -75,6 +81,10 @@ struct PocketCollectionTabs: View {
     }
 
     private var isDemo: Bool { demoScreen != nil }
+    private var showsBrowsing: Bool { isDemo || profile != nil }
+    private var addServerAction: (() -> Void)? {
+        connection.didRestore && !showsBrowsing ? onAddServer : nil
+    }
     private var libraryItems: [PocketManga] {
         if isDemo { return PocketDemoCatalog.manga }
         let active = Dictionary(activeSeries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -222,7 +232,8 @@ struct PocketCollectionTabs: View {
                 onRefresh: reload, onSearch: { tab = .library }, onOpen: { homePath.append($0) },
                 onContinue: { openReader($0, $1) }, recentlyAdded: recentlyAdded,
                 recentlyUpdated: recentlyUpdated, collections: collections,
-                onOpenCollection: { homePath.append($0) }
+                onOpenCollection: { homePath.append($0) },
+                showsBrowsing: showsBrowsing, onAddServer: addServerAction
             )
             .navigationDestination(for: PocketManga.self, destination: detail)
             .navigationDestination(for: PocketServerCollection.self) { collection in
@@ -237,7 +248,8 @@ struct PocketCollectionTabs: View {
         NavigationStack(path: $libraryPath) {
             PocketCatalogLibrary(
                 manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                onRefresh: reload, onOpen: { libraryPath.append($0) }, favoriteFolders: favorites.folders
+                onRefresh: reload, onOpen: { libraryPath.append($0) }, favoriteFolders: favorites.folders,
+                showsBrowsing: showsBrowsing, onAddServer: addServerAction
             )
             .navigationDestination(for: PocketManga.self, destination: detail)
         }
@@ -245,12 +257,13 @@ struct PocketCollectionTabs: View {
 
     private var accountTab: some View {
         NavigationStack {
-            if let profile {
+            if isDemo {
+                demoAccount
+            } else {
                 PocketAccountView(connection: connection, profile: profile, appearance: $appearance,
                                   records: progress.recent, favorites: favorites,
-                                  onReadHistory: openHistory, onReadDownload: { openReader($0, $1) })
-            } else {
-                demoAccount
+                                  onReadHistory: openHistory, onReadDownload: { openReader($0, $1) },
+                                  onAddServer: onAddServer, onShowDemo: onShowDemo)
             }
         }
     }

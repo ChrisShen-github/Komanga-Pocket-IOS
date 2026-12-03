@@ -1,7 +1,20 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 struct OnboardingView: View {
+    private static let appIcon: UIImage? = {
+        for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+            guard let icons = Bundle.main.object(forInfoDictionaryKey: key) as? [String: Any],
+                  let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+                  let files = primary["CFBundleIconFiles"] as? [String] else { continue }
+            for file in files.reversed() {
+                if let image = UIImage(named: file) { return image }
+            }
+        }
+        return nil
+    }()
+
     private enum AuthenticationMethod: CaseIterable, Hashable {
         case password
         case apiKey
@@ -26,6 +39,7 @@ struct OnboardingView: View {
     private let onConnect: (String, ServerCredentials) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .title3) private var brandIconSize: CGFloat = 34
     @FocusState private var focusedField: Field?
     @State private var address: String
     @State private var username = ""
@@ -73,9 +87,14 @@ struct OnboardingView: View {
     private var heading: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
-                Image(systemName: "book.closed")
-                    .foregroundStyle(PocketTheme.accent)
-                    .accessibilityHidden(true)
+                if let icon = Self.appIcon {
+                    Image(uiImage: icon)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: brandIconSize, height: brandIconSize)
+                        .clipShape(.rect(cornerRadius: brandIconSize * 0.22))
+                        .accessibilityHidden(true)
+                }
                 Text("Komanga Pocket")
                     .foregroundStyle(PocketTheme.ink)
             }
@@ -283,5 +302,40 @@ struct OnboardingView: View {
 
     private func trimmed(_ value: String) -> String {
         value.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+struct PocketServerConnectionSheet: View {
+    let connection: ConnectionModel
+    let initialAddress: String
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var attemptedConnection = false
+    @State private var connecting: Task<Void, Never>?
+
+    var body: some View {
+        NavigationStack {
+            OnboardingView(initialAddress: initialAddress, isConnecting: connection.isWorking,
+                           errorMessage: attemptedConnection ? connection.signInError : nil) { address, credentials in
+                guard connecting == nil else { return }
+                attemptedConnection = true
+                connecting = Task {
+                    let didConnect = await connection.connect(address: address, credentials: credentials)
+                    connecting = nil
+                    if didConnect, !Task.isCancelled { dismiss() }
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        connecting?.cancel()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("cancel-komga-connection")
+                }
+            }
+        }
+        .onDisappear { connecting?.cancel() }
     }
 }

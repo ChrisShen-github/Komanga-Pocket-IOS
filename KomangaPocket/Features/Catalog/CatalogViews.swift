@@ -14,34 +14,20 @@ struct PocketCatalogHome: View {
     var recentlyUpdated: [PocketManga] = []
     var collections: [PocketServerCollection] = []
     var onOpenCollection: (PocketServerCollection) -> Void = { _ in }
+    var showsBrowsing: Bool = true
+    var onAddServer: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        ScrollView {
+        let content = ScrollView {
             VStack(alignment: .leading, spacing: 27) {
                 masthead
 
-                if let errorMessage {
-                    PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
-                }
-
-                if manga.isEmpty && recentlyAdded.isEmpty && recentlyUpdated.isEmpty && collections.isEmpty {
-                    PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
+                if showsBrowsing {
+                    catalogContents
                 } else {
-                    let inProgress = manga.filter { $0.featured?.hasReadingPosition == true }
-                    if let reading = inProgress.first, let chapter = reading.featured {
-                        continuation(reading, chapter: chapter)
-                        coverRow("正在阅读", items: Array(inProgress.dropFirst()))
-                    }
-
-                    coverRow("最近入库", items: recentlyAdded)
-                    collectionRow
-                    coverRow("最近更新", items: recentlyUpdated)
-
-                    if recentlyAdded.isEmpty && recentlyUpdated.isEmpty {
-                        coverRow("漫画库", items: manga.filter { $0.featured?.hasReadingPosition != true }, opensLibrary: true)
-                    }
+                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
                 }
             }
             .frame(maxWidth: 820, alignment: .leading)
@@ -51,7 +37,37 @@ struct PocketCatalogHome: View {
             .frame(maxWidth: .infinity)
         }
         .background(PocketTheme.canvas.ignoresSafeArea())
-        .refreshable { await onRefresh() }
+
+        if showsBrowsing {
+            content.refreshable { await onRefresh() }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var catalogContents: some View {
+        if let errorMessage {
+            PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
+        }
+
+        if manga.isEmpty && recentlyAdded.isEmpty && recentlyUpdated.isEmpty && collections.isEmpty {
+            PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
+        } else {
+            let inProgress = manga.filter { $0.featured?.hasReadingPosition == true }
+            if let reading = inProgress.first, let chapter = reading.featured {
+                continuation(reading, chapter: chapter)
+                coverRow("正在阅读", items: Array(inProgress.dropFirst()))
+            }
+
+            coverRow("最近入库", items: recentlyAdded)
+            collectionRow
+            coverRow("最近更新", items: recentlyUpdated)
+
+            if recentlyAdded.isEmpty && recentlyUpdated.isEmpty {
+                coverRow("漫画库", items: manga.filter { $0.featured?.hasReadingPosition != true }, opensLibrary: true)
+            }
+        }
     }
 
     @ViewBuilder
@@ -96,17 +112,19 @@ struct PocketCatalogHome: View {
                     .minimumScaleFactor(0.76)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                Button(action: onSearch) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(PocketTheme.ink)
-                        .frame(width: 44, height: 44)
-                        .background(PocketTheme.paper, in: Circle())
-                        .overlay { Circle().strokeBorder(PocketTheme.separator) }
-                        .contentShape(Circle())
+                if showsBrowsing {
+                    Button(action: onSearch) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(PocketTheme.ink)
+                            .frame(width: 44, height: 44)
+                            .background(PocketTheme.paper, in: Circle())
+                            .overlay { Circle().strokeBorder(PocketTheme.separator) }
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("搜索漫画库")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("搜索漫画库")
             }
             if isDemo {
                 PocketCatalogDemoBadge()
@@ -328,6 +346,8 @@ struct PocketCatalogLibrary: View {
     let onRefresh: @MainActor () async -> Void
     let onOpen: (PocketManga) -> Void
     var favoriteFolders: [PocketFavoriteFolder] = []
+    var showsBrowsing: Bool = true
+    var onAddServer: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var searchFocused: Bool
@@ -341,51 +361,15 @@ struct PocketCatalogLibrary: View {
     @State private var layout = CatalogLayout.standard
 
     var body: some View {
-        let results = matchingManga
-
-        ScrollView {
+        let content = ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 heading
-                searchField
-                if !manga.isEmpty {
-                    toolbox
-                }
-                PocketCatalogRule()
 
-                if let errorMessage {
-                    PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
-                }
-                if manga.isEmpty {
-                    PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
-                } else if results.isEmpty && isLoading {
-                    ProgressView("正在加载更多漫画")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 38)
-                } else if results.isEmpty {
-                    ContentUnavailableView {
-                        Label("找不到漫画", systemImage: "magnifyingglass")
-                    } description: {
-                        Text("试试其他关键词，或清除筛选条件。")
-                    } actions: {
-                        Button("清除搜索与筛选", action: clearFilters)
-                            .buttonStyle(.bordered)
-                            .tint(PocketTheme.accent)
-                    }
-                    .frame(maxWidth: .infinity)
+                if showsBrowsing {
+                    catalogContents
                 } else {
-                    Text("\(results.count) 部作品")
-                        .font(.footnote.monospacedDigit())
-                        .foregroundStyle(PocketTheme.secondaryInk)
-                    if layout == .list {
-                        list(results)
-                    } else {
-                        grid(results)
-                    }
-                    if isLoading {
-                        ProgressView("正在加载更多漫画")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, 6)
-                    }
+                    PocketCatalogRule()
+                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
                 }
             }
             .frame(maxWidth: 900, alignment: .leading)
@@ -396,9 +380,59 @@ struct PocketCatalogLibrary: View {
         }
         .background(PocketTheme.canvas.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
-        .refreshable { await onRefresh() }
         .onChange(of: favoriteFolders.map(\.id)) { _, ids in
             if let selectedFolder, !ids.contains(selectedFolder) { self.selectedFolder = nil }
+        }
+
+        if showsBrowsing {
+            content.refreshable { await onRefresh() }
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var catalogContents: some View {
+        let results = matchingManga
+
+        searchField
+        if !manga.isEmpty { toolbox }
+        PocketCatalogRule()
+
+        if let errorMessage {
+            PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
+        }
+        if manga.isEmpty {
+            PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
+        } else if results.isEmpty && isLoading {
+            ProgressView("正在加载更多漫画")
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 38)
+        } else if results.isEmpty {
+            ContentUnavailableView {
+                Label("找不到漫画", systemImage: "magnifyingglass")
+            } description: {
+                Text("试试其他关键词，或清除筛选条件。")
+            } actions: {
+                Button("清除搜索与筛选", action: clearFilters)
+                    .buttonStyle(.bordered)
+                    .tint(PocketTheme.accent)
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            Text("\(results.count) 部作品")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(PocketTheme.secondaryInk)
+            if layout == .list {
+                list(results)
+            } else {
+                grid(results)
+            }
+            if isLoading {
+                ProgressView("正在加载更多漫画")
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
+            }
         }
     }
 
@@ -761,6 +795,26 @@ private struct PocketCatalogToolLabel: View {
             .frame(minHeight: 44)
             .background(PocketTheme.subtle, in: RoundedRectangle(cornerRadius: 9))
             .contentShape(Rectangle())
+    }
+}
+
+private struct PocketCatalogServerPrompt: View {
+    let onAddServer: (() -> Void)?
+    let onRefresh: @MainActor () async -> Void
+
+    var body: some View {
+        if let onAddServer {
+            ContentUnavailableView {
+                Label("尚未连接漫画库", systemImage: "books.vertical")
+            } actions: {
+                Button("添加 Komga 服务器", action: onAddServer)
+                    .buttonStyle(PocketPrimaryButtonStyle())
+                    .accessibilityIdentifier("catalog-add-server")
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            PocketCatalogEmpty(isLoading: true, hasError: false, onRefresh: onRefresh)
+        }
     }
 }
 
