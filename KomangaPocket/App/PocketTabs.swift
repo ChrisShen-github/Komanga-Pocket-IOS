@@ -1,5 +1,16 @@
 import SwiftUI
 
+struct PocketAboutAuthor: View {
+    var body: some View {
+        if let configuredAuthor = Bundle.main.object(forInfoDictionaryKey: "PocketAppAuthor") as? String {
+            let author = configuredAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !author.isEmpty {
+                LabeledContent("作者", value: author)
+            }
+        }
+    }
+}
+
 struct PocketAccountView: View {
     let connection: ConnectionModel
     let profile: ServerProfile?
@@ -113,7 +124,7 @@ struct PocketAccountView: View {
                 NavigationLink("关于") {
                     Form {
                         LabeledContent("应用", value: "Komanga Pocket")
-                        LabeledContent("作者", value: "菜菜子")
+                        PocketAboutAuthor()
                         if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
                             LabeledContent("版本", value: version)
                         }

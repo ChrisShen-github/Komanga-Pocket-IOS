@@ -341,7 +341,7 @@ struct PocketCollectionTabs: View {
             .listRowBackground(PocketTheme.paper)
             Section("关于") {
                 LabeledContent("应用", value: "Komanga Pocket")
-                LabeledContent("作者", value: "菜菜子")
+                PocketAboutAuthor()
             }
             .listRowBackground(PocketTheme.paper)
         }

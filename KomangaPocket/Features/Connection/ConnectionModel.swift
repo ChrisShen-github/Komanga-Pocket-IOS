@@ -115,7 +115,7 @@ final class ConnectionModel {
         let availability = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
             continuation.onTermination = { _ in monitor.cancel() }
-            monitor.start(queue: DispatchQueue(label: "com.chrisshen.komangapocket.connectivity"))
+            monitor.start(queue: DispatchQueue(label: "KomangaPocket.connectivity"))
         }
         var previous: Bool?
         for await isAvailable in availability {

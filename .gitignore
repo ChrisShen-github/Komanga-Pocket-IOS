@@ -3,5 +3,10 @@ DerivedData/
 .build/
 .mac-build/
 preview.local.psd1
+*.md
+/docs/
+/tools/
+/Komanga-Mac-Build.cmd
+/KomangaPocket.local.xcconfig
 xcuserdata/
 *.xcuserstate

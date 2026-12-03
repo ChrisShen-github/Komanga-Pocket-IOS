@@ -20,7 +20,7 @@ struct ConnectionStore {
 
     private static let vaultKey = "komga.connections.v2"
     private static let legacyKey = "komga.activeConnection"
-    private static let service = "com.chrisshen.komangapocket.komga"
+    private static let service = (Bundle.main.bundleIdentifier ?? "org.komangapocket.reader") + ".komga"
 
     private let defaults: UserDefaults
 

@@ -1,0 +1,4 @@
+PRODUCT_BUNDLE_IDENTIFIER = org.komangapocket.reader
+KOMANGA_APP_AUTHOR =
+
+#include? "KomangaPocket.local.xcconfig"

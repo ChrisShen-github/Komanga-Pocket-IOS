@@ -14,6 +14,12 @@
 			path = KomangaPocket.app;
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
+		8C69CDAA2CB3000000000010 /* KomangaPocket.xcconfig */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = KomangaPocket.xcconfig;
+			sourceTree = "<group>";
+		};
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -43,6 +49,7 @@
 			isa = PBXGroup;
 			children = (
 				8C69CDAA2CB3000000000004 /* KomangaPocket */,
+				8C69CDAA2CB3000000000010 /* KomangaPocket.xcconfig */,
 				8C69CDAA2CB3000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -162,6 +169,7 @@
 		};
 		8C69CDAA2CB300000000000E /* Debug target settings */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 8C69CDAA2CB3000000000010 /* KomangaPocket.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -180,7 +188,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.chrisshen.komangapocket;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -190,6 +197,7 @@
 		};
 		8C69CDAA2CB300000000000F /* Release target settings */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 8C69CDAA2CB3000000000010 /* KomangaPocket.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
@@ -208,7 +216,6 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 0.1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = com.chrisshen.komangapocket;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
