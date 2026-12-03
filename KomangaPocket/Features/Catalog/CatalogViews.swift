@@ -829,7 +829,7 @@ private struct PocketCatalogServerPrompt: View {
                 .frame(maxWidth: .infinity)
             } else {
                 ContentUnavailableView {
-                    Label("尚未连接漫画库", systemImage: "books.vertical")
+                    Text("尚未连接漫画库")
                 } actions: {
                     addServerButton(action: onAddServer)
                 }
@@ -860,7 +860,7 @@ private struct PocketCatalogEmpty: View {
                 .padding(.vertical, 26)
         } else if !hasError {
             ContentUnavailableView {
-                Label("漫画库暂无作品", systemImage: "books.vertical")
+                Label("漫画库暂无作品", systemImage: "square.grid.2x2")
             } actions: {
                 Button("刷新漫画库") { Task { await onRefresh() } }
                     .buttonStyle(.bordered)
