@@ -212,7 +212,7 @@ struct PocketMangaReader: View {
         }
         .sheet(isPresented: $settingsPresented) {
             readerSettings
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
         }
         .accessibilityAction(.escape) { leaveChapter(using: onClose) }
     }
@@ -364,26 +364,6 @@ struct PocketMangaReader: View {
     private var readerSettings: some View {
         NavigationStack {
             Form {
-                Section("显示") {
-                    Picker("阅读模式", selection: $storedMode) {
-                        ForEach(PocketReaderMode.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                    }
-                    if mode != .vertical {
-                        Picker("页面适应", selection: $storedFit) {
-                            ForEach(PocketReaderFit.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                        }
-                    }
-                    Picker("页面背景", selection: $storedBackground) {
-                        ForEach(PocketReaderBackground.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("页图亮度")
-                        Slider(value: $brightness, in: 0.35...1) {
-                            Text("页图亮度")
-                        }
-                    }
-                }
-
                 Section {
                     Picker("漫画阅读方向", selection: $isRightToLeft) {
                         Text("从右向左").tag(true)
@@ -429,6 +409,26 @@ struct PocketMangaReader: View {
                         }
                     }
                     .accessibilityIdentifier("reader-pref-read-ahead")
+                }
+
+                Section("显示") {
+                    Picker("阅读模式", selection: $storedMode) {
+                        ForEach(PocketReaderMode.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                    }
+                    if mode != .vertical {
+                        Picker("页面适应", selection: $storedFit) {
+                            ForEach(PocketReaderFit.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                        }
+                    }
+                    Picker("页面背景", selection: $storedBackground) {
+                        ForEach(PocketReaderBackground.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("页图亮度")
+                        Slider(value: $brightness, in: 0.35...1) {
+                            Text("页图亮度")
+                        }
+                    }
                 }
 
                 if let isBookmarked, chapter.pageCount > 0 {
