@@ -450,9 +450,9 @@ enum KomgaConnectionError: LocalizedError {
         case .signInForbidden:
             return "服务器拒绝了这次登录。请检查账号权限和服务器的访问设置。"
         case .librariesForbidden:
-            return "已验证账号，但 Komga 拒绝读取书库。请检查这个账号的书库访问权限。"
+            return "已验证账号。请检查这个账号在 Komga 中的漫画库访问权限。"
         case .contentForbidden:
-            return "Komga 拒绝读取这项内容。请检查账号的书库访问权限。"
+            return "Komga 拒绝读取这项内容。请检查账号的漫画库访问权限。"
         case .pageForbidden:
             return "Komga 拒绝读取页图。请检查这个账号的在线阅读权限。"
         case .pageUnavailable:
@@ -460,7 +460,7 @@ enum KomgaConnectionError: LocalizedError {
         case .contentUnavailable:
             return "这项内容在 Komga 上不可用，可能已被移除。"
         case .invalidCatalogPage:
-            return "书架页码无效，请重新载入书架。"
+            return "漫画库加载中断，请刷新后重试。"
         case .progressRejected:
             return "Komga 未接受这次进度更新。请重新打开漫画后再试。"
         case .redirected:

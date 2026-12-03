@@ -122,7 +122,7 @@ struct PocketCollectionTabs: View {
                 )
                 .navigationDestination(for: PocketManga.self, destination: detail)
             }
-            .tabItem { Label("书架", systemImage: "books.vertical") }
+            .tabItem { Label("漫画库", systemImage: "books.vertical") }
             .tag(Tab.library)
 
             NavigationStack {
@@ -182,7 +182,7 @@ struct PocketCollectionTabs: View {
 
     private var demoAccount: some View {
         Form {
-            Section("当前书架") {
+            Section("当前漫画库") {
                 LabeledContent("来源", value: "演示漫画")
                 LabeledContent("作品", value: "\(homeItems.count) 部")
                 Button("退出演示", action: onExitDemo)

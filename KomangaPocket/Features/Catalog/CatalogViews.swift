@@ -31,9 +31,9 @@ struct PocketCatalogHome: View {
                         let otherReading = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition == true }
                         coverRow("正在阅读", items: otherReading)
                         let otherWorks = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition != true }
-                        coverRow("书架作品", items: otherWorks, opensLibrary: true)
+                        coverRow("漫画库", items: otherWorks, opensLibrary: true)
                     } else {
-                        coverRow("书架作品", items: manga, opensLibrary: true)
+                        coverRow("漫画库", items: manga, opensLibrary: true)
                     }
                 }
             }
@@ -67,7 +67,7 @@ struct PocketCatalogHome: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("搜索书架")
+                .accessibilityLabel("搜索漫画库")
             }
             if isDemo {
                 PocketCatalogDemoBadge()
@@ -162,13 +162,14 @@ struct PocketCatalogHome: View {
                     if opensLibrary {
                         Spacer(minLength: 4)
                         Button(action: onSearch) {
-                            Label("查看书架", systemImage: "chevron.right")
+                            Label("查看全部", systemImage: "chevron.right")
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(PocketTheme.accent)
                                 .frame(minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("查看全部漫画")
                     }
                 }
                 ScrollView(.horizontal) {
@@ -193,8 +194,8 @@ struct PocketCatalogLibrary: View {
 
         var label: LocalizedStringKey {
             switch self {
-            case .shelf: "书架顺序"
-            case .title: "按书名"
+            case .shelf: "默认顺序"
+            case .title: "按标题"
             case .author: "按作者"
             }
         }
@@ -259,7 +260,7 @@ struct PocketCatalogLibrary: View {
                 if manga.isEmpty {
                     PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
                 } else if results.isEmpty && isLoading {
-                    ProgressView("正在继续读取书架")
+                    ProgressView("正在加载更多漫画")
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 38)
                 } else if results.isEmpty {
@@ -283,7 +284,7 @@ struct PocketCatalogLibrary: View {
                         grid(results)
                     }
                     if isLoading {
-                        ProgressView("正在读取更多作品")
+                        ProgressView("正在加载更多漫画")
                             .frame(maxWidth: .infinity)
                             .padding(.top, 6)
                     }
@@ -302,7 +303,7 @@ struct PocketCatalogLibrary: View {
 
     private var heading: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("书架")
+            Text("漫画库")
                 .font(.largeTitle.weight(.semibold))
                 .foregroundStyle(PocketTheme.ink)
                 .accessibilityAddTraits(.isHeader)
@@ -317,7 +318,7 @@ struct PocketCatalogLibrary: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(PocketTheme.secondaryInk)
                 .accessibilityHidden(true)
-            TextField("搜索书名或作者", text: $query)
+            TextField("搜索漫画标题或作者", text: $query)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -358,8 +359,8 @@ struct PocketCatalogLibrary: View {
         return stack {
             Menu {
                 if !libraryNames.isEmpty {
-                    Picker("书库", selection: $selectedLibrary) {
-                        Text("全部书库").tag(nil as String?)
+                    Picker("漫画库", selection: $selectedLibrary) {
+                        Text("全部漫画库").tag(nil as String?)
                         ForEach(libraryNames, id: \.self) { name in Text(name).tag(Optional(name)) }
                     }
                 }
@@ -585,7 +586,7 @@ private struct PocketCatalogSectionTitle: View {
 
 private struct PocketCatalogDemoBadge: View {
     var body: some View {
-        Text("演示书库")
+        Text("演示数据")
             .font(.caption.weight(.medium))
             .foregroundStyle(PocketTheme.secondaryInk)
             .padding(.horizontal, 8)
@@ -626,15 +627,15 @@ private struct PocketCatalogEmpty: View {
 
     var body: some View {
         if isLoading {
-            ProgressView("正在读取书库")
+            ProgressView("正在加载漫画库")
                 .tint(PocketTheme.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 26)
         } else if !hasError {
             ContentUnavailableView {
-                Label("书架暂时是空的", systemImage: "books.vertical")
+                Label("漫画库暂无作品", systemImage: "books.vertical")
             } actions: {
-                Button("刷新书库") { Task { await onRefresh() } }
+                Button("刷新漫画库") { Task { await onRefresh() } }
                     .buttonStyle(.bordered)
                     .tint(PocketTheme.accent)
             }

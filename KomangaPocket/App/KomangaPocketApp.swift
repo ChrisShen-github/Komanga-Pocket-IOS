@@ -33,7 +33,7 @@ struct KomangaPocketApp: App {
                     }
                     #if DEBUG
                     .safeAreaInset(edge: .bottom) {
-                        Button("浏览演示书架") { demoScreen = .home }
+                        Button("浏览演示漫画库") { demoScreen = .home }
                             .font(.subheadline.weight(.medium))
                             .frame(minHeight: 44)
                             .foregroundStyle(PocketTheme.accent)

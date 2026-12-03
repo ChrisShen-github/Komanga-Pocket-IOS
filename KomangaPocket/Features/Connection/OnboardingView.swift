@@ -86,7 +86,7 @@ struct OnboardingView: View {
                 .frame(height: 1)
                 .accessibilityHidden(true)
 
-            Text("连接漫画书库")
+            Text("连接漫画库")
                 .font(.largeTitle.weight(.semibold))
                 .foregroundStyle(PocketTheme.ink)
                 .accessibilityAddTraits(.isHeader)

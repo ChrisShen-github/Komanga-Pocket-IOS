@@ -62,7 +62,7 @@ struct PocketMangaDetail: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 if !manga.libraryName.isEmpty || isDemo {
-                    Text(manga.libraryName.isEmpty ? "演示书库" : manga.libraryName)
+                    Text(manga.libraryName.isEmpty ? PocketDemoCatalog.libraryName : manga.libraryName)
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(PocketTheme.accent)
                 }
