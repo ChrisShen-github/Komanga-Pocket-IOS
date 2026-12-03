@@ -26,6 +26,7 @@ struct PocketCollectionTabs: View {
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
     @State private var serverRecents: [PocketManga] = []
+    @State private var pendingCatalogPage: Int?
     @State private var didLoad = false
     @State private var isFetching = false
     @State private var loadError: String?
@@ -242,19 +243,25 @@ struct PocketCollectionTabs: View {
         loadError = nil
         defer { isFetching = false }
         do {
-            var loaded: [PocketManga] = []
-            var ids: Set<String> = []
-            var next: Int? = 0
+            let startingPage = pendingCatalogPage ?? 0
+            var loaded = startingPage == 0 ? [] : series
+            var ids = Set(loaded.map(\.id))
+            var next: Int? = startingPage
             while let page = next {
+                pendingCatalogPage = page
                 let result = try await connection.catalogPage(page)
                 try Task.checkCancellation()
                 loaded.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
                 series = loaded
                 next = result.nextPage
             }
+            pendingCatalogPage = nil
             didLoad = true
         } catch {
-            if !Task.isCancelled { loadError = error.localizedDescription }
+            if !Task.isCancelled {
+                let message = series.isEmpty ? "漫画库加载失败。" : "漫画库加载中断，已加载的作品仍可浏览。"
+                loadError = "\(message)\(error.localizedDescription)"
+            }
         }
     }
 

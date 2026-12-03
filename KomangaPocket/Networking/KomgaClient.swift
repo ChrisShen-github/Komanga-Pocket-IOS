@@ -43,7 +43,7 @@ struct KomgaClient: Sendable {
                 URLQueryItem(name: "sort", value: "metadata.titleSort,asc"),
                 URLQueryItem(name: "sort", value: "name,asc")
             ],
-            body: body
+            body: body, target: .catalog
         )
         let nextPage = try result.nextPage(after: page)
         let items = result.content.map { series in
@@ -58,7 +58,7 @@ struct KomgaClient: Sendable {
         let authentication = try Self.authentication(for: credentials)
         return try await image(
             "api/v1/series/\(seriesID)/thumbnail", at: baseURL, using: authentication, session: Self.apiSession,
-            target: .content, timeout: 8
+            target: .cover
         )
     }
 
@@ -76,7 +76,7 @@ struct KomgaClient: Sendable {
                 URLQueryItem(name: "size", value: "32"),
                 URLQueryItem(name: "sort", value: "readProgress.readDate,desc")
             ],
-            body: body
+            body: body, target: .recents
         )
         _ = try result.nextPage(after: 0)
         var seen: Set<String> = []
@@ -139,7 +139,7 @@ struct KomgaClient: Sendable {
                     URLQueryItem(name: "size", value: "100"),
                     URLQueryItem(name: "sort", value: "metadata.numberSort,asc")
                 ],
-                body: body
+                body: body, target: .chapters
             )
             let nextPage = try page.nextPage(after: pageNumber)
             chapters.append(contentsOf: page.content.lazy.filter { !$0.deleted }.map(\.chapter))
@@ -162,10 +162,13 @@ struct KomgaClient: Sendable {
         return .bytes(bytes)
     }
 
-    private enum RequestTarget: Equatable, Sendable {
+    private enum RequestTarget: String, Sendable {
         case identity
         case libraries
-        case content
+        case catalog
+        case recents
+        case chapters
+        case cover
         case page
         case progress
     }
@@ -193,7 +196,7 @@ struct KomgaClient: Sendable {
         session: URLSession,
         query: [URLQueryItem] = [],
         body: Data? = nil,
-        target: RequestTarget = .content
+        target: RequestTarget
     ) async throws -> Value {
         let (data, _) = try await response(
             path, at: baseURL, using: authentication, session: session, accept: "application/json",
@@ -254,11 +257,19 @@ struct KomgaClient: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
 
+        #if DEBUG
+        let started = DispatchTime.now().uptimeNanoseconds
+        let traceLabel = "\(target.rawValue) \(method.rawValue)"
+        #endif
+
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError {
+            #if DEBUG
+            KomgaNetworkTrace.write(traceLabel, elapsedSince: started, result: "url-error=\(error.code.rawValue)")
+            #endif
             try Task.checkCancellation()
             switch error.code {
             case .cancelled:
@@ -281,12 +292,18 @@ struct KomgaClient: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            #if DEBUG
+            KomgaNetworkTrace.write(traceLabel, elapsedSince: started, result: "transport-error")
+            #endif
             try Task.checkCancellation()
             throw KomgaConnectionError.unreachable
         }
 
         try Task.checkCancellation()
         guard let http = response as? HTTPURLResponse else { throw KomgaConnectionError.invalidResponse }
+        #if DEBUG
+        KomgaNetworkTrace.write(traceLabel, elapsedSince: started, result: "http=\(http.statusCode) bytes=\(data.count)")
+        #endif
 
         switch http.statusCode {
         case 200 where method != .patch, 204 where method == .patch:
@@ -299,7 +316,7 @@ struct KomgaClient: Sendable {
             switch target {
             case .identity: throw KomgaConnectionError.signInForbidden
             case .libraries: throw KomgaConnectionError.librariesForbidden
-            case .content, .progress: throw KomgaConnectionError.contentForbidden
+            case .catalog, .recents, .chapters, .cover, .progress: throw KomgaConnectionError.contentForbidden
             case .page: throw KomgaConnectionError.pageForbidden
             }
         case 400 where target == .page, 404 where target == .page:
@@ -310,6 +327,8 @@ struct KomgaClient: Sendable {
             throw KomgaConnectionError.contentUnavailable
         case 404, 405, 410:
             throw KomgaConnectionError.endpointUnavailable
+        case 408, 504:
+            throw KomgaConnectionError.timeout
         default:
             throw KomgaConnectionError.unexpectedStatus(http.statusCode)
         }
@@ -382,6 +401,19 @@ struct KomgaClient: Sendable {
         }
     }
 }
+
+#if DEBUG
+private enum KomgaNetworkTrace {
+    private static let enabled = ProcessInfo.processInfo.arguments.contains("--pocket-network-trace")
+
+    static func write(_ label: String, elapsedSince start: UInt64, result: String) {
+        guard enabled else { return }
+        let elapsed = (DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        let line = "[KomgaTrace] \(label) elapsed_ms=\(elapsed) \(result)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }
+}
+#endif
 
 private final class KomgaRedirectDelegate: NSObject, URLSessionTaskDelegate {
     nonisolated func urlSession(

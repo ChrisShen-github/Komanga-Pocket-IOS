@@ -6,7 +6,7 @@ import Observation
 final class ConnectionModel {
     private let client = KomgaClient()
     private let store = ConnectionStore()
-    private let coverCache = NSCache<NSString, NSData>()
+    private let covers = PocketCoverRequests()
     @ObservationIgnored private var credentials: ServerCredentials?
 
     private(set) var didRestore = false
@@ -16,11 +16,6 @@ final class ConnectionModel {
     private(set) var initialAddress = ""
     private(set) var signInError: String?
     private(set) var connectionError: String?
-
-    init() {
-        coverCache.countLimit = 160
-        coverCache.totalCostLimit = 28 * 1024 * 1024
-    }
 
     var progressScope: PocketProgressScope? {
         profile.map { PocketProgressScope(server: $0.baseURL, accountID: $0.account.id) }
@@ -77,6 +72,7 @@ final class ConnectionModel {
             try Task.checkCancellation()
             guard result.profile.account.id == profile.account.id else {
                 libraries = nil
+                covers.reset()
                 connectionError = "服务器返回了不同的账号，请移除连接后重新登录。"
                 return
             }
@@ -95,7 +91,7 @@ final class ConnectionModel {
         profile = nil
         credentials = nil
         libraries = nil
-        coverCache.removeAllObjects()
+        covers.reset()
         connectionError = nil
         signInError = nil
     }
@@ -116,12 +112,10 @@ final class ConnectionModel {
 
     func cover(seriesID: String) async throws -> Data {
         let (scope, credentials, _) = try authorizedCatalog()
-        let cacheKey = seriesID as NSString
-        if let cached = coverCache.object(forKey: cacheKey) { return cached as Data }
-        let data = try await client.cover(seriesID: seriesID, at: scope.server, credentials: credentials)
-        try Task.checkCancellation()
+        let data = try await covers.data(for: seriesID, scope: scope) { [client] in
+            try await client.cover(seriesID: seriesID, at: scope.server, credentials: credentials)
+        }
         guard scope == progressScope else { throw CatalogAccessError.notConnected }
-        coverCache.setObject(data as NSData, forKey: cacheKey, cost: data.count)
         return data
     }
 
@@ -161,6 +155,116 @@ final class ConnectionModel {
         libraries = result.libraries
         initialAddress = result.profile.baseURL.absoluteString
         connectionError = nil
+    }
+}
+
+@MainActor
+private final class PocketCoverRequests {
+    private struct Request {
+        let id = UUID()
+        let load: @MainActor () async throws -> Data
+        var waiters: [UUID: CheckedContinuation<Data, Error>] = [:]
+    }
+
+    private let cache = NSCache<NSString, NSData>()
+    private let maximumActiveRequests = 4
+    private var scope: PocketProgressScope?
+    private var requests: [String: Request] = [:]
+    private var queue: [String] = []
+    private var active: [UUID: Task<Void, Never>] = [:]
+
+    init() {
+        cache.countLimit = 160
+        cache.totalCostLimit = 28 * 1024 * 1024
+    }
+
+    func data(
+        for seriesID: String,
+        scope: PocketProgressScope,
+        load: @escaping @MainActor () async throws -> Data
+    ) async throws -> Data {
+        try Task.checkCancellation()
+        if scope != self.scope {
+            reset()
+            self.scope = scope
+        }
+        if let cached = cache.object(forKey: seriesID as NSString) { return cached as Data }
+
+        let waiterID = UUID()
+        let data: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                guard !Task.isCancelled, self.scope == scope else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                if requests[seriesID] == nil {
+                    requests[seriesID] = Request(load: load)
+                    queue.append(seriesID)
+                }
+                requests[seriesID]?.waiters[waiterID] = continuation
+                startQueuedRequests()
+            }
+        } onCancel: {
+            Task { @MainActor in self.cancel(waiterID, for: seriesID) }
+        }
+        try Task.checkCancellation()
+        guard self.scope == scope else { throw CancellationError() }
+        return data
+    }
+
+    func reset() {
+        scope = nil
+        cache.removeAllObjects()
+        queue.removeAll()
+        let abandoned = requests
+        requests.removeAll()
+        for task in active.values { task.cancel() }
+        for request in abandoned.values {
+            for waiter in request.waiters.values { waiter.resume(throwing: CancellationError()) }
+        }
+    }
+
+    private func cancel(_ waiterID: UUID, for seriesID: String) {
+        guard let requestID = requests[seriesID]?.id,
+              let waiter = requests[seriesID]?.waiters.removeValue(forKey: waiterID) else { return }
+        waiter.resume(throwing: CancellationError())
+        if requests[seriesID]?.waiters.isEmpty == true {
+            requests.removeValue(forKey: seriesID)
+            queue.removeAll { $0 == seriesID }
+            active[requestID]?.cancel()
+        }
+    }
+
+    private func startQueuedRequests() {
+        while active.count < maximumActiveRequests, !queue.isEmpty {
+            let seriesID = queue.removeFirst()
+            guard let request = requests[seriesID] else { continue }
+            let requestID = request.id
+            let load = request.load
+            active[requestID] = Task { [weak self] in
+                let result: Result<Data, Error>
+                do {
+                    try Task.checkCancellation()
+                    result = .success(try await load())
+                } catch {
+                    result = .failure(error)
+                }
+                self?.finish(requestID, for: seriesID, result: result)
+            }
+        }
+    }
+
+    private func finish(_ requestID: UUID, for seriesID: String, result: Result<Data, Error>) {
+        // Count canceled transfers until they exit, so replacements cannot exceed the concurrency limit.
+        active.removeValue(forKey: requestID)
+        if let request = requests[seriesID], request.id == requestID {
+            requests.removeValue(forKey: seriesID)
+            if case .success(let data) = result {
+                cache.setObject(data as NSData, forKey: seriesID as NSString, cost: data.count)
+            }
+            for waiter in request.waiters.values { waiter.resume(with: result) }
+        }
+        startQueuedRequests()
     }
 }
 
