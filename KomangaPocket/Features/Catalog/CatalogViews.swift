@@ -303,12 +303,14 @@ struct PocketCatalogLibrary: View {
 
     private var heading: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text("漫画库")
-                .font(.largeTitle.weight(.semibold))
+            Text(verbatim: "Komanga Pocket")
+                .font(.system(.largeTitle, design: .serif, weight: .semibold))
                 .foregroundStyle(PocketTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
             if isDemo {
                 PocketCatalogDemoBadge()
+                    .fixedSize()
             }
         }
     }
