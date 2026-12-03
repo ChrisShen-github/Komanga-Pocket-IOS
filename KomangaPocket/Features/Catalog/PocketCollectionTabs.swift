@@ -203,11 +203,19 @@ struct PocketCollectionTabs: View {
         if horizontalSizeClass == .regular {
             NavigationSplitView {
                 List(selection: Binding<Tab?>(get: { tab }, set: { if let value = $0 { tab = value } })) {
+                    Text(verbatim: "Komanga Pocket")
+                        .font(.system(.title2, design: .serif, weight: .semibold))
+                        .foregroundStyle(PocketTheme.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 6)
+                        .listRowSeparator(.hidden)
+                        .selectionDisabled()
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("ipad-sidebar-wordmark")
                     Label("首页", systemImage: "house").tag(Tab.home)
                     Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
                     Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
                 }
-                .navigationTitle("Komanga Pocket")
             } detail: {
                 switch tab {
                 case .home: homeTab

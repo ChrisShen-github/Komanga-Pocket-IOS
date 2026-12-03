@@ -42,7 +42,7 @@ struct PocketAccountView: View {
                     Button("检查连接") { Task { await connection.refresh() } }
                         .disabled(connection.isWorking)
                 } else {
-                    Button("添加 Komga 服务器", systemImage: "plus", action: onAddServer)
+                    Button("添加 Komga 服务器", action: onAddServer)
                         .accessibilityIdentifier("add-komga-from-account")
                         .disabled(connection.isWorking)
                     if !connection.savedServers.isEmpty {
