@@ -59,6 +59,7 @@ struct PocketVerticalReader: View {
     @State private var position: Int?
     @State private var loadCenter: Int
     @State private var visiblePage: Int?
+    @State private var awaitingJump: Int?
     @State private var zoomScale: CGFloat = 1
     @State private var pan: CGFloat = 0
     @GestureState private var currentZoom: CGFloat = 1
@@ -80,6 +81,7 @@ struct PocketVerticalReader: View {
         self.onVisible = onVisible
         _position = State(initialValue: jump.page)
         _loadCenter = State(initialValue: jump.page)
+        _awaitingJump = State(initialValue: jump.page)
     }
 
     var body: some View {
@@ -91,36 +93,41 @@ struct PocketVerticalReader: View {
             let panLimit = (imageWidth - width) / 2
             let offset = min(max(pan + currentPan, -panLimit), panLimit)
 
-            ScrollView(.vertical) {
-                LazyVStack(spacing: 2) {
-                    ForEach(1...pageCount, id: \.self) { number in
-                        PocketVerticalPage(
-                            number: number,
-                            viewportWidth: width,
-                            imageWidth: imageWidth,
-                            horizontalOffset: offset,
-                            shouldLoad: abs(number - loadCenter) <= 2,
-                            coordinateSpace: coordinateSpace,
-                            ink: ink,
-                            loadImage: loadImage,
-                            onTap: onTap
-                        )
-                        .id(number)
+            ScrollViewReader { reader in
+                ScrollView(.vertical) {
+                    LazyVStack(spacing: 2) {
+                        ForEach(1...pageCount, id: \.self) { number in
+                            PocketVerticalPage(
+                                number: number,
+                                viewportWidth: width,
+                                imageWidth: imageWidth,
+                                horizontalOffset: offset,
+                                shouldLoad: abs(number - loadCenter) <= 2,
+                                coordinateSpace: coordinateSpace,
+                                ink: ink,
+                                loadImage: loadImage,
+                                onTap: onTap
+                            )
+                            .id(number)
+                        }
                     }
+                    .scrollTargetLayout()
                 }
-                .scrollTargetLayout()
-            }
-            .coordinateSpace(name: coordinateSpace)
-            .scrollPosition(id: $position, anchor: .top)
-            .simultaneousGesture(zoomGesture)
-            .simultaneousGesture(panGesture(pageWidth: width))
-            .onChange(of: jump) { _, destination in
-                loadCenter = destination.page
-                position = destination.page
-            }
-            .onPreferenceChange(PocketVerticalLocations.self) { locations in
-                Task { @MainActor in
-                    updateVisiblePage(locations, viewportHeight: height)
+                .coordinateSpace(name: coordinateSpace)
+                .scrollPosition(id: $position, anchor: .top)
+                .simultaneousGesture(zoomGesture)
+                .simultaneousGesture(panGesture(pageWidth: width))
+                .onChange(of: jump, initial: true) { _, destination in
+                    loadCenter = destination.page
+                    awaitingJump = destination.page
+                    visiblePage = nil
+                    position = destination.page
+                    reader.scrollTo(destination.page, anchor: .top)
+                }
+                .onPreferenceChange(PocketVerticalLocations.self) { locations in
+                    Task { @MainActor in
+                        updateVisiblePage(locations, viewportHeight: height)
+                    }
                 }
             }
         }
@@ -142,6 +149,11 @@ struct PocketVerticalReader: View {
                     current = value.translation.width
                 }
             }
+            .onChanged { value in
+                if awaitingJump != nil, abs(value.translation.height) > abs(value.translation.width) {
+                    awaitingJump = nil
+                }
+            }
             .onEnded { value in
                 guard zoomScale > 1, abs(value.translation.width) > abs(value.translation.height) else { return }
                 let limit = pageWidth * (zoomScale - 1) / 2
@@ -151,17 +163,28 @@ struct PocketVerticalReader: View {
 
     private func updateVisiblePage(_ locations: [Int: PocketVerticalLocation], viewportHeight: CGFloat) {
         guard viewportHeight > 0 else { return }
-        let readingLine = viewportHeight * 0.42
-        let best = locations.filter { _, location in
+        let visible = locations.filter { _, location in
             location.frame.maxY > 0 && location.frame.minY < viewportHeight
-        }.min { left, right in
+        }
+        if let awaitingJump {
+            guard visible[awaitingJump]?.isReady == true else { return }
+            self.awaitingJump = nil
+            updateVisible(awaitingJump)
+            return
+        }
+
+        let readingLine = viewportHeight * 0.42
+        let best = visible.min { left, right in
             distance(from: readingLine, to: left.value.frame) < distance(from: readingLine, to: right.value.frame)
         }
         if let best { loadCenter = best.key }
-        let ready = best.flatMap { $0.value.isReady ? $0.key : nil }
-        guard ready != visiblePage else { return }
-        visiblePage = ready
-        onVisible(ready)
+        updateVisible(best.flatMap { $0.value.isReady ? $0.key : nil })
+    }
+
+    private func updateVisible(_ page: Int?) {
+        guard page != visiblePage else { return }
+        visiblePage = page
+        onVisible(page)
     }
 
     private func distance(from point: CGFloat, to frame: CGRect) -> CGFloat {
@@ -211,8 +234,7 @@ private struct PocketVerticalPage: View {
                     .scaledToFit()
                     .frame(width: imageWidth)
                     .offset(x: horizontalOffset)
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onTap)
+                    .frame(width: viewportWidth)
                     .accessibilityLabel("第 \(number) 页漫画")
                     .accessibilityIdentifier("manga-reader-vertical-page-\(number)")
             } else if failed {
@@ -225,6 +247,10 @@ private struct PocketVerticalPage: View {
         }
         .frame(width: viewportWidth, height: max(120, imageWidth / aspectRatio))
         .clipped()
+        .contentShape(Rectangle())
+        .onTapGesture(coordinateSpace: .local) { point in
+            if case .center = PocketPageTapRegion.region(at: point.x, width: viewportWidth) { onTap() }
+        }
         .background {
             GeometryReader { item in
                 Color.clear.preference(
@@ -256,11 +282,18 @@ enum PocketPageTapRegion {
     case left
     case center
     case right
+
+    static func region(at x: CGFloat, width: CGFloat) -> Self {
+        if x < width * 0.27 { return .left }
+        if x > width * 0.73 { return .right }
+        return .center
+    }
 }
 
 struct PocketZoomablePage: UIViewRepresentable {
     let images: [UIImage]
     let fit: PocketReaderFit
+    let allowsPageSwipe: Bool
     let onTap: (PocketPageTapRegion) -> Void
     let onSwipe: (Bool) -> Void
 
@@ -269,6 +302,7 @@ struct PocketZoomablePage: UIViewRepresentable {
     }
 
     func updateUIView(_ scrollView: PocketPageScrollView, context: Context) {
+        scrollView.allowsPageSwipe = allowsPageSwipe
         scrollView.onPageTap = onTap
         scrollView.onPageSwipe = onSwipe
         scrollView.setContent(images, fit: fit)
@@ -278,6 +312,12 @@ struct PocketZoomablePage: UIViewRepresentable {
 final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     var onPageTap: ((PocketPageTapRegion) -> Void)?
     var onPageSwipe: ((Bool) -> Void)?
+    var allowsPageSwipe = true {
+        didSet {
+            let enable = allowsPageSwipe && !isZooming
+            if pageSwipe.isEnabled != enable { pageSwipe.isEnabled = enable }
+        }
+    }
 
     private let spread = UIView()
     private let pageViews = [UIImageView(), UIImageView()]
@@ -371,7 +411,7 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        pageSwipe.isEnabled = true
+        pageSwipe.isEnabled = allowsPageSwipe
         pageTap.isEnabled = true
     }
 
@@ -380,7 +420,7 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
         let velocity = pageSwipe.velocity(in: self)
-        return canTurnPages && abs(velocity.x) > abs(velocity.y)
+        return allowsPageSwipe && canTurnPages && abs(velocity.x) > abs(velocity.y)
     }
 
     private var canTurnPages: Bool {
@@ -414,22 +454,16 @@ final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
 
     @objc private func tappedPage(_ tap: UITapGestureRecognizer) {
         guard tap.state == .ended, !isZooming, bounds.width > 0 else { return }
-        guard canTurnPages else {
+        let region = PocketPageTapRegion.region(at: tap.location(in: self).x - bounds.minX, width: bounds.width)
+        if case .center = region {
             onPageTap?(.center)
-            return
-        }
-        let x = tap.location(in: self).x - bounds.minX
-        if x < bounds.width * 0.27 {
-            onPageTap?(.left)
-        } else if x > bounds.width * 0.73 {
-            onPageTap?(.right)
-        } else {
-            onPageTap?(.center)
+        } else if canTurnPages {
+            onPageTap?(region)
         }
     }
 
     @objc private func swipedPage(_ swipe: UIPanGestureRecognizer) {
-        guard swipe.state == .ended, canTurnPages else { return }
+        guard swipe.state == .ended, allowsPageSwipe, canTurnPages else { return }
         let shift = swipe.translation(in: self)
         guard abs(shift.x) > 40, abs(shift.x) > abs(shift.y) * 1.3 else { return }
         onPageSwipe?(shift.x > 0)

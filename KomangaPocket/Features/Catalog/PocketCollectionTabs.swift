@@ -21,7 +21,7 @@ struct PocketCollectionTabs: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @AppStorage("pocket.reader.rightToLeft") private var rightToLeft = true
+    @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var progress = PocketReadingModel()
     @State private var favorites = PocketFavoritesModel()
     @State private var bookmarks = PocketBookmarks()
@@ -246,7 +246,6 @@ struct PocketCollectionTabs: View {
                 PocketReadingStore().markReadingDay(in: scope)
             },
             syncStatus: isDemo ? nil : progress.syncStatus(bookID: chapter.id),
-            isRightToLeft: rightToLeft,
             onPreviousChapter: previous.map { previous in { openReader(selection.manga, previous, chapters: readerChapters) } },
             onNextChapter: next.map { next in { openReader(selection.manga, next, chapters: readerChapters) } },
             isBookmarked: isDemo ? nil : { bookmarks.contains($0, in: chapter.id) },
@@ -254,6 +253,9 @@ struct PocketCollectionTabs: View {
             onPageVisible: { selection.pipeline?.didPresent($0) }
         )
         .id(chapter.id)
+        .onChange(of: readAheadPages) { _, count in
+            selection.pipeline?.setReadAhead(PocketReadAhead(rawValue: count) ?? .standard)
+        }
         .task(id: chapter.id) {
             if readerChapters.isEmpty { await findReaderChapters(for: selection) }
         }
@@ -297,7 +299,8 @@ struct PocketCollectionTabs: View {
         readerChapters = chapters
         let scope = isDemo ? nil : connection.progressScope
         let pipeline = scope.map { scope in
-            PocketPagePipeline(scope: scope, pageCount: chapter.pageCount) { number in
+            PocketPagePipeline(scope: scope, pageCount: chapter.pageCount,
+                               readAhead: PocketReadAhead(rawValue: readAheadPages) ?? .standard) { number in
                 guard scope == connection.progressScope else { throw CancellationError() }
                 return try await connection.downloadPage(chapter, number: number)
             }

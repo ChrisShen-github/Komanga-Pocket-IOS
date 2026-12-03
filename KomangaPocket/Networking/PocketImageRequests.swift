@@ -21,6 +21,10 @@ final class PocketImageRequests {
         cache.totalCostLimit = totalCostLimit
     }
 
+    func isCached(_ key: String, scope: PocketProgressScope) -> Bool {
+        self.scope == scope && cache.object(forKey: key as NSString) != nil
+    }
+
     func data(
         for seriesID: String,
         scope: PocketProgressScope,

@@ -12,6 +12,7 @@ struct PocketAccountView: View {
     @AppStorage("pocket.reader.rightToLeft") private var rightToLeft = true
     @AppStorage("pocket.reader.presentation") private var readerMode = PocketReaderMode.single.rawValue
     @AppStorage("pocket.reader.fit") private var readerFit = PocketReaderFit.automatic.rawValue
+    @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var showsFavorites = false
 
     private var connectionStatus: String {
@@ -76,7 +77,13 @@ struct PocketAccountView: View {
                         Picker("适配方式", selection: $readerFit) {
                             ForEach(PocketReaderFit.allCases) { Text($0.title).tag($0.rawValue) }
                         }
-                        Toggle("从右往左翻页", isOn: $rightToLeft)
+                        Toggle("从右向左阅读", isOn: $rightToLeft)
+                        Picker("提前加载", selection: $readAheadPages) {
+                            ForEach(PocketReadAhead.allCases, id: \.rawValue) { option in
+                                if option == .off { Text("关闭").tag(option.rawValue) }
+                                else { Text("\(option.rawValue) 页").tag(option.rawValue) }
+                            }
+                        }
                     }
                     .scrollContentBackground(.hidden)
                     .background(PocketTheme.canvas)

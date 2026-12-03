@@ -53,8 +53,13 @@ struct MediaReadingChecks {
     private static func checkReadAhead(scope: PocketProgressScope) async throws {
         var starts: [Int: Int] = [:]
         var fetched: Set<Int> = []
-        let pipeline = PocketPagePipeline(scope: scope, pageCount: 4) { number in
+        var active = 0
+        var peak = 0
+        let pipeline = PocketPagePipeline(scope: scope, pageCount: 24) { number in
             starts[number, default: 0] += 1
+            active += 1
+            peak = max(peak, active)
+            defer { active -= 1 }
             try await Task.sleep(for: .milliseconds(180))
             fetched.insert(number)
             return Data([UInt8(number)])
@@ -62,17 +67,35 @@ struct MediaReadingChecks {
         let firstPage = try await pipeline.page(1)
         precondition(firstPage == .bytes(Data([1])))
         pipeline.didPresent(1)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !fetched.contains(2), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(15))
-        }
-        precondition(fetched.contains(2), "Next page should be fetched before navigation.")
+        try await waitUntil { fetched.contains(2) }
         let nextPage = try await pipeline.page(2)
         precondition(nextPage == .bytes(Data([2])) && starts[2] == 1, "Turning to a prefetched page must reuse its bytes.")
+        pipeline.didPresent(2)
+        try await waitUntil { Set(3...10).isSubset(of: fetched) }
+        precondition(starts[3] == 1 && starts[11] == nil && peak == 2,
+                     "Keep overlapping requests and prefetch only two of the eight upcoming pages at a time.")
+
+        pipeline.setReadAhead(.off)
+        pipeline.didPresent(3)
+        try await Task.sleep(for: .milliseconds(230))
+        precondition(starts[11] == nil, "Disabled prefetch must not fetch more pages.")
+
+        pipeline.setReadAhead(.extended)
+        try await waitUntil { Set(11...15).isSubset(of: fetched) }
+        precondition(starts[15] == 1 && starts[16] == nil)
         pipeline.stop()
         do {
-            _ = try await pipeline.page(4)
+            _ = try await pipeline.page(24)
             preconditionFailure("A closed reader accepted another request.")
         } catch is CancellationError {}
+    }
+
+    @MainActor
+    private static func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        precondition(condition(), "Expected prefetch did not complete.")
     }
 }

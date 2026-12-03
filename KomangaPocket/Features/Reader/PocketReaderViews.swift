@@ -58,7 +58,6 @@ struct PocketMangaReader: View {
     let onClose: () -> Void
     let onPageRead: @MainActor (Int, Bool) -> Void
     let syncStatus: String?
-    let isRightToLeft: Bool
     let onPreviousChapter: (() -> Void)?
     let onNextChapter: (() -> Void)?
     let isBookmarked: ((Int) -> Bool)?
@@ -72,16 +71,22 @@ struct PocketMangaReader: View {
     @AppStorage("pocket.reader.fit") private var storedFit = PocketReaderFit.automatic.rawValue
     @AppStorage("pocket.reader.background") private var storedBackground = PocketReaderBackground.dark.rawValue
     @AppStorage("pocket.reader.brightness") private var brightness = 1.0
+    @AppStorage("pocket.reader.rightToLeft") private var isRightToLeft = true
+    @AppStorage("pocket.reader.swipeTurnsPages") private var swipeTurnsPages = true
+    @AppStorage("pocket.reader.swipeDirection") private var storedSwipeDirection = PocketReaderTurnDirection.following.rawValue
+    @AppStorage("pocket.reader.edgeTapTurnsPages") private var edgeTapTurnsPages = true
+    @AppStorage("pocket.reader.edgeTapDirection") private var storedEdgeDirection = PocketReaderTurnDirection.following.rawValue
+    @AppStorage("pocket.reader.progressDirection") private var storedProgressDirection = PocketReaderProgressDirection.leftToRight.rawValue
+    @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var mode: PocketReaderMode
     @State private var pageNumber: Int
-    @State private var sliderPage: Double
+    @State private var progressPreviewPage: Int?
     @State private var verticalJump: PocketReaderJump
     @State private var revision = 0
     @State private var pageState: PageState = .loading
     @State private var imageCache = PocketReaderImageCache()
     @State private var controlsRequested = false
     @State private var settingsPresented = false
-    @State private var sliderEditing = false
     @State private var visiblePage: Int?
     @State private var latestVisiblePage: Int?
     @State private var lastReportedPage: Int?
@@ -108,7 +113,6 @@ struct PocketMangaReader: View {
         onClose: @escaping () -> Void,
         onPageRead: @escaping @MainActor (Int, Bool) -> Void = { _, _ in },
         syncStatus: String? = nil,
-        isRightToLeft: Bool = true,
         onPreviousChapter: (() -> Void)? = nil,
         onNextChapter: (() -> Void)? = nil,
         isBookmarked: ((Int) -> Bool)? = nil,
@@ -122,7 +126,6 @@ struct PocketMangaReader: View {
         self.onClose = onClose
         self.onPageRead = onPageRead
         self.syncStatus = syncStatus
-        self.isRightToLeft = isRightToLeft
         self.onPreviousChapter = onPreviousChapter
         self.onNextChapter = onNextChapter
         self.isBookmarked = isBookmarked
@@ -132,8 +135,13 @@ struct PocketMangaReader: View {
         _mode = State(initialValue: PocketReaderMode(rawValue: startingMode) ?? .single)
         let initialPage = max(1, min(chapter.currentPage ?? 1, chapter.pageCount))
         _pageNumber = State(initialValue: initialPage)
-        _sliderPage = State(initialValue: Double(initialPage))
         _verticalJump = State(initialValue: PocketReaderJump(page: initialPage, revision: 0))
+        #if DEBUG
+        if isDemo && ProcessInfo.processInfo.arguments.contains("--pocket-reader-settings") {
+            _settingsPresented = State(initialValue: true)
+            _controlsRequested = State(initialValue: true)
+        }
+        #endif
     }
 
     private var request: PageRequest {
@@ -143,6 +151,10 @@ struct PocketMangaReader: View {
     private var fit: PocketReaderFit { PocketReaderFit(rawValue: storedFit) ?? .automatic }
 
     private var background: PocketReaderBackground { PocketReaderBackground(rawValue: storedBackground) ?? .dark }
+
+    private var progressDirection: PocketReaderProgressDirection {
+        PocketReaderProgressDirection(rawValue: storedProgressDirection) ?? .leftToRight
+    }
 
     private var loadFailed: Bool {
         guard case .failed(let failedRequest) = pageState else { return false }
@@ -211,13 +223,14 @@ struct PocketMangaReader: View {
             Text("此章节暂无可读页面")
                 .foregroundStyle(background.ink)
         } else if mode == .vertical {
+            let jump = verticalJump
             PocketVerticalReader(
                 pageCount: chapter.pageCount,
-                jump: verticalJump,
+                jump: jump,
                 ink: background.ink,
                 loadImage: loadImage,
                 onTap: { controlsRequested.toggle() },
-                onVisible: handleVerticalPage
+                onVisible: { handleVerticalPage($0, for: jump) }
             )
         } else if loadFailed {
             PocketPageLoadError(ink: background.ink) { revision += 1 }
@@ -225,6 +238,7 @@ struct PocketMangaReader: View {
             PocketZoomablePage(
                 images: isRightToLeft ? Array(images.reversed()) : images,
                 fit: fit,
+                allowsPageSwipe: swipeTurnsPages,
                 onTap: handlePageTap,
                 onSwipe: handlePageSwipe
             )
@@ -235,12 +249,18 @@ struct PocketMangaReader: View {
             .onAppear { setVisiblePage(loadedRequest.pages.last) }
             .id(loadedRequest)
         } else {
-            ProgressView()
-                .tint(background.ink)
-                .accessibilityLabel("正在加载第 \(pageNumber) 页")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { controlsRequested.toggle() }
+            GeometryReader { page in
+                ProgressView()
+                    .tint(background.ink)
+                    .accessibilityLabel("正在加载第 \(pageNumber) 页")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(coordinateSpace: .local) { point in
+                        if case .center = PocketPageTapRegion.region(at: point.x, width: page.size.width) {
+                            controlsRequested.toggle()
+                        }
+                    }
+            }
         }
     }
 
@@ -311,21 +331,12 @@ struct PocketMangaReader: View {
                 pagingButton(offset: leftOffset, symbol: "chevron.left")
                 VStack(spacing: 3) {
                     if chapter.pageCount > 1 {
-                        Slider(value: $sliderPage, in: 1...Double(chapter.pageCount), step: 1) { editing in
-                            sliderEditing = editing
-                            if !editing { jump(to: Int(sliderPage.rounded())) }
-                        }
-                        .tint(background.ink)
-                        .accessibilityLabel("跳到页码")
-                        .accessibilityValue("第 \(Int(sliderPage)) 页")
-                        .accessibilityAdjustableAction { direction in
-                            switch direction {
-                            case .increment: jump(to: Int(sliderPage) + 1)
-                            case .decrement: jump(to: Int(sliderPage) - 1)
-                            @unknown default: break
-                            }
-                        }
-                        .accessibilityIdentifier("manga-reader-jump")
+                        PocketReaderProgressControl(
+                            page: pageNumber, previewPage: progressPreviewPage, pageCount: chapter.pageCount,
+                            direction: progressDirection, ink: background.ink,
+                            onPreview: { progressPreviewPage = $0 },
+                            onCommit: { jump(to: $0) }
+                        )
                     }
 
                     Text(pageProgress)
@@ -343,7 +354,7 @@ struct PocketMangaReader: View {
     }
 
     private var pageProgress: String {
-        if sliderEditing { return "\(Int(sliderPage)) / \(chapter.pageCount)" }
+        if let progressPreviewPage { return "跳到第 \(progressPreviewPage) 页" }
         if mode == .spread, let first = request.pages.first, let last = request.pages.last, first != last {
             return "\(first)–\(last) / \(chapter.pageCount)"
         }
@@ -371,6 +382,53 @@ struct PocketMangaReader: View {
                             Text("页图亮度")
                         }
                     }
+                }
+
+                Section {
+                    Picker("漫画阅读方向", selection: $isRightToLeft) {
+                        Text("从右向左").tag(true)
+                        Text("从左向右").tag(false)
+                    }
+                    Toggle("左右滑动翻页", isOn: $swipeTurnsPages)
+                        .accessibilityIdentifier("reader-pref-swipe")
+                    if swipeTurnsPages {
+                        Picker("滑动前进方向", selection: $storedSwipeDirection) {
+                            Text(isRightToLeft ? "随阅读方向（右滑到下一页）" : "随阅读方向（左滑到下一页）")
+                                .tag(PocketReaderTurnDirection.following.rawValue)
+                            Text("左滑到下一页").tag(PocketReaderTurnDirection.left.rawValue)
+                            Text("右滑到下一页").tag(PocketReaderTurnDirection.right.rawValue)
+                        }
+                        .accessibilityIdentifier("reader-pref-swipe-direction")
+                    }
+                    Toggle("点击边缘翻页", isOn: $edgeTapTurnsPages)
+                        .accessibilityIdentifier("reader-pref-edge")
+                    if edgeTapTurnsPages {
+                        Picker("点按前进区域", selection: $storedEdgeDirection) {
+                            Text(isRightToLeft ? "随阅读方向（点左侧到下一页）" : "随阅读方向（点右侧到下一页）")
+                                .tag(PocketReaderTurnDirection.following.rawValue)
+                            Text("点左侧到下一页").tag(PocketReaderTurnDirection.left.rawValue)
+                            Text("点右侧到下一页").tag(PocketReaderTurnDirection.right.rawValue)
+                        }
+                        .accessibilityIdentifier("reader-pref-edge-direction")
+                    }
+                } header: {
+                    Text("单页与双页翻页")
+                } footer: {
+                    Text("点击画面中央可显示或隐藏阅读工具。")
+                }
+
+                Section("进度与加载") {
+                    Picker("进度条页码增大方向", selection: $storedProgressDirection) {
+                        Text("从左向右递增").tag(PocketReaderProgressDirection.leftToRight.rawValue)
+                        Text("从右向左递增").tag(PocketReaderProgressDirection.rightToLeft.rawValue)
+                    }
+                    .accessibilityIdentifier("reader-pref-progress-direction")
+                    Picker("提前加载", selection: $readAheadPages) {
+                        ForEach(PocketReadAhead.allCases, id: \.rawValue) { option in
+                            Text(option.rawValue == 0 ? "关闭" : "\(option.rawValue) 页").tag(option.rawValue)
+                        }
+                    }
+                    .accessibilityIdentifier("reader-pref-read-ahead")
                 }
 
                 if let isBookmarked, chapter.pageCount > 0 {
@@ -431,30 +489,35 @@ struct PocketMangaReader: View {
 
     private func handlePageTap(_ region: PocketPageTapRegion) {
         switch region {
-        case .left: jump(to: pageTurnTarget(leftOffset))
+        case .left: turnFromEdge(right: false)
         case .center: controlsRequested.toggle()
-        case .right: jump(to: pageTurnTarget(-leftOffset))
+        case .right: turnFromEdge(right: true)
         }
     }
 
+    private func turnFromEdge(right: Bool) {
+        guard edgeTapTurnsPages else { return }
+        let direction = PocketReaderTurnDirection(rawValue: storedEdgeDirection) ?? .following
+        let advances = direction.advances(onRight: right, defaultRight: !isRightToLeft)
+        jump(to: pageTurnTarget(advances ? 1 : -1))
+    }
+
     private func handlePageSwipe(_ movesRight: Bool) {
-        jump(to: pageTurnTarget(movesRight == isRightToLeft ? 1 : -1))
+        guard swipeTurnsPages else { return }
+        let direction = PocketReaderTurnDirection(rawValue: storedSwipeDirection) ?? .following
+        let advances = direction.advances(onRight: movesRight, defaultRight: isRightToLeft)
+        jump(to: pageTurnTarget(advances ? 1 : -1))
     }
 
     private func jump(to number: Int) {
         guard !isClosing, chapter.pageCount > 0 else { return }
-        let target = min(max(number, 1), chapter.pageCount)
-        guard number == target else {
-            sliderPage = Double(pageNumber)
-            return
-        }
-        sliderPage = Double(target)
-        guard target != pageNumber else { return }
+        guard (1...chapter.pageCount).contains(number) else { return }
+        guard number != pageNumber || (mode == .vertical && visiblePage == nil) else { return }
         let pagesBefore = request.pages
-        pageNumber = target
+        pageNumber = number
         if mode == .vertical {
             setVisiblePage(nil)
-            scheduleVerticalJump(to: target)
+            scheduleVerticalJump(to: number)
         } else if pagesBefore != request.pages {
             setVisiblePage(nil)
             revision += 1
@@ -474,16 +537,13 @@ struct PocketMangaReader: View {
         guard newMode != mode else { return }
         if newMode == .vertical { scheduleVerticalJump(to: pageNumber) }
         setVisiblePage(nil)
-        sliderPage = Double(pageNumber)
+        progressPreviewPage = nil
         mode = newMode
     }
 
-    private func handleVerticalPage(_ page: Int?) {
-        guard mode == .vertical, !isClosing else { return }
-        if let page {
-            pageNumber = page
-            if !sliderEditing { sliderPage = Double(page) }
-        }
+    private func handleVerticalPage(_ page: Int?, for jump: PocketReaderJump) {
+        guard mode == .vertical, jump == verticalJump, !isClosing else { return }
+        if let page { pageNumber = page }
         setVisiblePage(page)
     }
 
