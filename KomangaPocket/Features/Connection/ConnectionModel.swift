@@ -9,7 +9,7 @@ final class ConnectionModel {
     private let store = ConnectionStore()
     private let covers = PocketImageRequests(maximumActiveRequests: 4, countLimit: 160, totalCostLimit: 28 * 1024 * 1024)
     let media = PocketMediaStore.shared
-    let downloads = PocketDownloadModel()
+    let downloads = PocketDownloadModel(execution: PocketDownloadExecution.shared)
     @ObservationIgnored private var credentials: ServerCredentials?
     @ObservationIgnored private var coverCacheGeneration = 0
 

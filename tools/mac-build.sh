@@ -40,6 +40,12 @@ if [ "${3:-skip-checks}" = reading-checks ]; then
         KomangaPocket/Networking/KomgaClient.swift KomangaPocket/Networking/PocketImageRequests.swift \
         KomangaPocket/Features/Reader/PocketPagePipeline.swift tests/MediaReadingChecks.swift -o "$PWD/media-reading-checks"
     "$PWD/media-reading-checks"
+    /usr/bin/xcrun swiftc -swift-version 6 KomangaPocket/Persistence/PocketReadingStore.swift \
+        KomangaPocket/Persistence/PocketMediaStore.swift KomangaPocket/Features/Catalog/PocketManga.swift \
+        KomangaPocket/Networking/ConnectionModels.swift KomangaPocket/Networking/KomgaCatalogModels.swift \
+        KomangaPocket/Networking/KomgaClient.swift KomangaPocket/Features/Downloads/PocketDownloadModel.swift \
+        tests/OfflineQueueChecks.swift -o "$PWD/offline-queue-checks"
+    "$PWD/offline-queue-checks"
 fi
 
 pgrep_status=0

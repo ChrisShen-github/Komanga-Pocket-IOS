@@ -34,8 +34,8 @@ $archive = Join-Path $runPath 'source.tar'
 $remoteLog = Join-Path $runPath 'remote.log'
 Set-Content -LiteralPath (Join-Path $buildRoot 'latest-run.txt') -Value $runName -Encoding ASCII
 
-$archiveFiles = @('KomangaPocket', 'KomangaPocket.xcodeproj', 'tools/mac-build.sh')
-if ($ReadingChecks) { $archiveFiles += @('tests/ReadingProgressChecks.swift', 'tests/ReadingModelChecks.swift', 'tests/MediaReadingChecks.swift') }
+$archiveFiles = @('KomangaPocket', 'KomangaPocket.xcodeproj', 'KomangaPocket-Info.plist', 'tools/mac-build.sh')
+if ($ReadingChecks) { $archiveFiles += @('tests/ReadingProgressChecks.swift', 'tests/ReadingModelChecks.swift', 'tests/MediaReadingChecks.swift', 'tests/OfflineQueueChecks.swift') }
 & tar.exe -cf $archive -C $projectRoot @archiveFiles
 if ($LASTEXITCODE -ne 0) {
     throw 'Unable to prepare the Komanga Pocket source archive.'

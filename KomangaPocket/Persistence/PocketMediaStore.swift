@@ -17,6 +17,7 @@ struct PocketOfflineDownload: Codable, Identifiable, Sendable {
     var bytes: Int64
     var isComplete: Bool
     var updated: Date
+    var queuedAt: Date? = nil
 
     var id: String { chapter.id }
 }
@@ -159,7 +160,8 @@ actor PocketMediaStore {
             guard let record = read(PocketOfflineDownload.self, at: manifestURL(in: child)),
                   child.lastPathComponent == Self.key(for: record.id) else { return nil }
             let checked = checkedRecord(record, in: child)
-            if checked.isComplete != record.isComplete || checked.pagesSaved != record.pagesSaved || checked.bytes != record.bytes {
+            if checked.isComplete != record.isComplete || checked.pagesSaved != record.pagesSaved
+                || checked.bytes != record.bytes || checked.queuedAt != record.queuedAt {
                 try? writeRecord(checked, in: child)
             }
             return checked
@@ -167,7 +169,7 @@ actor PocketMediaStore {
     }
 
     func prepareDownload(_ manga: PocketManga, chapter: PocketChapter,
-                         in scope: PocketProgressScope) throws -> PocketOfflineDownload {
+                         in scope: PocketProgressScope, enqueue: Bool = false) throws -> PocketOfflineDownload {
         try Task.checkCancellation()
         guard !chapter.id.isEmpty, !chapter.isEPUB, (1...10_000).contains(chapter.pageCount) else {
             throw PocketMediaError.unsupportedChapter
@@ -185,7 +187,11 @@ actor PocketMediaStore {
         if let old, old.chapter.pageCount == chapter.pageCount {
             entry = checkedRecord(old, in: directory)
             entry = PocketOfflineDownload(manga: manga, chapter: chapter, pagesSaved: entry.pagesSaved,
-                                          bytes: entry.bytes, isComplete: entry.isComplete, updated: .now)
+                                          bytes: entry.bytes, isComplete: entry.isComplete, updated: .now,
+                                          queuedAt: entry.queuedAt)
+        }
+        if enqueue, !entry.isComplete, entry.queuedAt == nil {
+            entry.queuedAt = .now
         }
         try writeRecord(entry, in: directory)
         if var root = applicationDownloadsRoot() {
@@ -230,6 +236,17 @@ actor PocketMediaStore {
         return nil
     }
 
+    func pauseDownload(bookID: String, in scope: PocketProgressScope) throws -> PocketOfflineDownload? {
+        guard let directory = downloadDirectory(for: bookID, in: scope) else {
+            throw PocketMediaError.storageUnavailable
+        }
+        guard var record = read(PocketOfflineDownload.self, at: manifestURL(in: directory)),
+              record.id == bookID else { return nil }
+        record.queuedAt = nil
+        try writeRecord(record, in: directory)
+        return record
+    }
+
     func removeDownload(_ bookID: String, in scope: PocketProgressScope) throws {
         guard let directory = downloadDirectory(for: bookID, in: scope) else { throw PocketMediaError.storageUnavailable }
         try removeIfPresent(directory)
@@ -241,6 +258,7 @@ actor PocketMediaStore {
         entry.pagesSaved = inventory.contiguousPages
         entry.bytes = inventory.bytes
         entry.isComplete = entry.chapter.pageCount > 0 && entry.pagesSaved == entry.chapter.pageCount
+        if entry.isComplete { entry.queuedAt = nil }
         return entry
     }
 
