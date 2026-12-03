@@ -341,12 +341,12 @@ struct PocketCollectionTabs: View {
             .listRowBackground(PocketTheme.paper)
             Section("关于") {
                 LabeledContent("应用", value: "Komanga Pocket")
+                LabeledContent("作者", value: "菜菜子")
             }
             .listRowBackground(PocketTheme.paper)
         }
         .scrollContentBackground(.hidden)
         .background(PocketTheme.canvas)
-        .navigationTitle("我的")
     }
 
     private func detail(_ manga: PocketManga) -> some View {

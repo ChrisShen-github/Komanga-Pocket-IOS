@@ -112,6 +112,7 @@ struct PocketAccountView: View {
                 NavigationLink("关于") {
                     Form {
                         LabeledContent("应用", value: "Komanga Pocket")
+                        LabeledContent("作者", value: "菜菜子")
                         if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String {
                             LabeledContent("版本", value: version)
                         }
@@ -126,7 +127,6 @@ struct PocketAccountView: View {
         }
         .scrollContentBackground(.hidden)
         .background(PocketTheme.canvas)
-        .navigationTitle("我的")
         .sheet(isPresented: $showsFavorites) { PocketFavoriteFoldersSheet(model: favorites) }
     }
 }
@@ -252,6 +252,15 @@ private struct PocketHistoryView: View {
     let records: [PocketReadingRecord]
     let onOpen: (PocketReadingRecord) -> Void
 
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "yyyy年M月d日 HH:mm"
+        return formatter
+    }()
+
     var body: some View {
         Group {
             if records.isEmpty {
@@ -261,14 +270,21 @@ private struct PocketHistoryView: View {
                     Button {
                         onOpen(item)
                     } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(item.mangaTitle).font(.headline).foregroundStyle(PocketTheme.ink)
-                            Text(item.chapterTitle).font(.subheadline).foregroundStyle(PocketTheme.secondaryInk)
-                            Text(item.completed ? "已读完" : "第 \(item.page) 页 / 共 \(item.pageCount) 页")
-                                .font(.footnote).foregroundStyle(PocketTheme.accent)
-                            Text(item.updated, format: .dateTime.month().day().hour().minute())
-                                .font(.caption).foregroundStyle(PocketTheme.secondaryInk)
+                        HStack(spacing: 12) {
+                            PocketCover(artwork: .coverReference(item.mangaID))
+                                .frame(width: 46, height: 69)
+
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(item.mangaTitle).font(.headline).foregroundStyle(PocketTheme.ink)
+                                Text(item.chapterTitle).font(.subheadline).foregroundStyle(PocketTheme.secondaryInk)
+                                Text(item.completed ? "已读完" : "第 \(item.page) 页 / 共 \(item.pageCount) 页")
+                                    .font(.footnote).foregroundStyle(PocketTheme.accent)
+                                Text(Self.dateFormatter.string(from: item.updated))
+                                    .font(.caption).foregroundStyle(PocketTheme.secondaryInk)
+                            }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .listRowBackground(PocketTheme.paper)
                 }

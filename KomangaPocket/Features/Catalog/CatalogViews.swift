@@ -20,28 +20,22 @@ struct PocketCatalogHome: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let content = ScrollView {
-            VStack(alignment: .leading, spacing: 27) {
-                masthead
-
-                if showsBrowsing {
-                    catalogContents
-                } else {
-                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
-                }
-            }
-            .frame(maxWidth: 820, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 10)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity)
-        }
-        .background(PocketTheme.canvas.ignoresSafeArea())
-
         if showsBrowsing {
-            content.refreshable { await onRefresh() }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 27) {
+                    masthead
+                    catalogContents
+                }
+                .frame(maxWidth: 820, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
+            }
+            .background(PocketTheme.canvas.ignoresSafeArea())
+            .refreshable { await onRefresh() }
         } else {
-            content
+            PocketDisconnectedCatalog(onAddServer: onAddServer, onRefresh: onRefresh)
         }
     }
 
@@ -105,26 +99,19 @@ struct PocketCatalogHome: View {
     private var masthead: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
-                Text(verbatim: "Komanga Pocket")
-                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
-                    .foregroundStyle(PocketTheme.ink)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
-                    .minimumScaleFactor(0.76)
-                    .accessibilityAddTraits(.isHeader)
+                PocketCatalogWordmark()
                 Spacer(minLength: 0)
-                if showsBrowsing {
-                    Button(action: onSearch) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(PocketTheme.ink)
-                            .frame(width: 44, height: 44)
-                            .background(PocketTheme.paper, in: Circle())
-                            .overlay { Circle().strokeBorder(PocketTheme.separator) }
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("搜索漫画库")
+                Button(action: onSearch) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(PocketTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .background(PocketTheme.paper, in: Circle())
+                        .overlay { Circle().strokeBorder(PocketTheme.separator) }
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索漫画库")
             }
             if isDemo {
                 PocketCatalogDemoBadge()
@@ -361,33 +348,28 @@ struct PocketCatalogLibrary: View {
     @State private var layout = CatalogLayout.standard
 
     var body: some View {
-        let content = ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                heading
-
-                if showsBrowsing {
-                    catalogContents
-                } else {
-                    PocketCatalogRule()
-                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
+        Group {
+            if showsBrowsing {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        heading
+                        catalogContents
+                    }
+                    .frame(maxWidth: 900, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 10)
+                    .padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
                 }
+                .background(PocketTheme.canvas.ignoresSafeArea())
+                .scrollDismissesKeyboard(.interactively)
+                .refreshable { await onRefresh() }
+            } else {
+                PocketDisconnectedCatalog(onAddServer: onAddServer, onRefresh: onRefresh)
             }
-            .frame(maxWidth: 900, alignment: .leading)
-            .padding(.horizontal, 20)
-            .padding(.top, 10)
-            .padding(.bottom, 32)
-            .frame(maxWidth: .infinity)
         }
-        .background(PocketTheme.canvas.ignoresSafeArea())
-        .scrollDismissesKeyboard(.interactively)
         .onChange(of: favoriteFolders.map(\.id)) { _, ids in
             if let selectedFolder, !ids.contains(selectedFolder) { self.selectedFolder = nil }
-        }
-
-        if showsBrowsing {
-            content.refreshable { await onRefresh() }
-        } else {
-            content
         }
     }
 
@@ -798,11 +780,44 @@ private struct PocketCatalogToolLabel: View {
     }
 }
 
-private struct PocketCatalogServerPrompt: View {
+private struct PocketCatalogWordmark: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Text(verbatim: "Komanga Pocket")
+            .font(.system(.largeTitle, design: .serif, weight: .semibold))
+            .foregroundStyle(PocketTheme.ink)
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+            .minimumScaleFactor(0.76)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct PocketDisconnectedCatalog: View {
     let onAddServer: (() -> Void)?
     let onRefresh: @MainActor () async -> Void
 
     var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 27) {
+                VStack(alignment: .leading, spacing: 10) {
+                    PocketCatalogWordmark()
+                        .accessibilityIdentifier("catalog-disconnected-wordmark")
+                    PocketCatalogRule()
+                }
+                serverPrompt
+            }
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .background(PocketTheme.canvas.ignoresSafeArea())
+    }
+
+    @ViewBuilder
+    private var serverPrompt: some View {
         if let onAddServer {
             VStack(spacing: 18) {
                 Image("WelcomeMangaPanel")
