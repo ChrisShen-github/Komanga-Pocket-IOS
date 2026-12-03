@@ -1,0 +1,667 @@
+import Foundation
+import SwiftUI
+
+struct PocketCatalogHome: View {
+    let manga: [PocketManga]
+    let isDemo: Bool
+    let isLoading: Bool
+    let errorMessage: String?
+    let onRefresh: @MainActor () async -> Void
+    let onSearch: () -> Void
+    let onOpen: (PocketManga) -> Void
+    let onContinue: (PocketManga, PocketChapter) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 27) {
+                masthead
+
+                if let errorMessage {
+                    PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
+                }
+
+                if manga.isEmpty {
+                    PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
+                } else {
+                    if let reading = manga.first(where: { $0.featured?.hasReadingPosition == true }),
+                       let chapter = reading.featured {
+                        continuation(reading, chapter: chapter)
+                        let otherReading = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition == true }
+                        coverRow("正在阅读", items: otherReading)
+                        let otherWorks = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition != true }
+                        coverRow("书架作品", items: otherWorks, opensLibrary: true)
+                    } else {
+                        coverRow("书架作品", items: manga, opensLibrary: true)
+                    }
+                }
+            }
+            .frame(maxWidth: 820, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .background(PocketTheme.canvas.ignoresSafeArea())
+        .refreshable { await onRefresh() }
+    }
+
+    private var masthead: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(verbatim: "Komanga Pocket")
+                    .font(.system(.largeTitle, design: .serif, weight: .semibold))
+                    .foregroundStyle(PocketTheme.ink)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .minimumScaleFactor(0.76)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button(action: onSearch) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(PocketTheme.ink)
+                        .frame(width: 44, height: 44)
+                        .background(PocketTheme.paper, in: Circle())
+                        .overlay { Circle().strokeBorder(PocketTheme.separator) }
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("搜索书架")
+            }
+            if isDemo {
+                PocketCatalogDemoBadge()
+            }
+            PocketCatalogRule()
+        }
+    }
+
+    private func continuation(_ manga: PocketManga, chapter: PocketChapter) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 9) {
+                Capsule()
+                    .fill(PocketTheme.accent)
+                    .frame(width: 3, height: 16)
+                    .accessibilityHidden(true)
+                PocketCatalogSectionTitle("继续阅读")
+            }
+
+            if dynamicTypeSize.isAccessibilitySize {
+                stackedContinuation(manga, chapter: chapter)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 18) {
+                        continuationCover(manga)
+                        continuationDetails(manga, chapter: chapter)
+                            .frame(minWidth: 146, idealWidth: 164, maxWidth: .infinity, alignment: .leading)
+                    }
+                    stackedContinuation(manga, chapter: chapter)
+                }
+            }
+
+            PocketCatalogRule()
+        }
+    }
+
+    private func stackedContinuation(_ manga: PocketManga, chapter: PocketChapter) -> some View {
+        VStack(alignment: .leading, spacing: 13) {
+            continuationCover(manga)
+            continuationDetails(manga, chapter: chapter)
+        }
+    }
+
+    private func continuationCover(_ manga: PocketManga) -> some View {
+        Button { onOpen(manga) } label: {
+            PocketCatalogCover(artwork: manga.cover)
+                .frame(width: 118)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(manga.title)详情")
+    }
+
+    private func continuationDetails(_ manga: PocketManga, chapter: PocketChapter) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(manga.title)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(PocketTheme.ink)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+            Text(chapter.title)
+                .font(.subheadline)
+                .foregroundStyle(PocketTheme.secondaryInk)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+
+            if let page = chapter.currentPage {
+                if chapter.pageCount >= page {
+                    ProgressView(value: Double(page), total: Double(chapter.pageCount))
+                        .tint(PocketTheme.accent)
+                        .accessibilityHidden(true)
+                    Text("第 \(page) 页 / 共 \(chapter.pageCount) 页")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                } else {
+                    Text("第 \(page) 页")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                }
+            }
+
+            Button { onContinue(manga, chapter) } label: {
+                Label("继续阅读", systemImage: "arrow.right")
+            }
+            .buttonStyle(PocketPrimaryButtonStyle())
+            .padding(.top, 3)
+        }
+    }
+
+    @ViewBuilder
+    private func coverRow(_ title: LocalizedStringKey, items: [PocketManga], opensLibrary: Bool = false) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .center, spacing: 8) {
+                    PocketCatalogSectionTitle(title)
+                    if opensLibrary {
+                        Spacer(minLength: 4)
+                        Button(action: onSearch) {
+                            Label("查看书架", systemImage: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(PocketTheme.accent)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(items.prefix(10)) { item in
+                            PocketCatalogTile(manga: item, showsAuthor: false) { onOpen(item) }
+                                .frame(width: dynamicTypeSize.isAccessibilitySize ? 152 : 106)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
+    }
+}
+
+struct PocketCatalogLibrary: View {
+    private enum CatalogOrder: String, CaseIterable {
+        case shelf
+        case title
+        case author
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .shelf: "书架顺序"
+            case .title: "按书名"
+            case .author: "按作者"
+            }
+        }
+    }
+
+    private enum CatalogLayout: String, CaseIterable {
+        case standard
+        case large
+        case compact
+        case list
+
+        var label: LocalizedStringKey {
+            switch self {
+            case .standard: "标准封面"
+            case .large: "大封面"
+            case .compact: "紧凑封面"
+            case .list: "列表"
+            }
+        }
+
+        var minimumTileWidth: CGFloat {
+            switch self {
+            case .standard: 96
+            case .large: 140
+            case .compact: 75
+            case .list: 0
+            }
+        }
+    }
+
+    let manga: [PocketManga]
+    let isDemo: Bool
+    let isLoading: Bool
+    let errorMessage: String?
+    let onRefresh: @MainActor () async -> Void
+    let onOpen: (PocketManga) -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @FocusState private var searchFocused: Bool
+    @State private var query = ""
+    @State private var selectedLibrary: String?
+    @State private var selectedAuthor: String?
+    @State private var onlyInProgress = false
+    @State private var order = CatalogOrder.shelf
+    @State private var layout = CatalogLayout.standard
+
+    var body: some View {
+        let results = matchingManga
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                heading
+                searchField
+                if !manga.isEmpty {
+                    toolbox
+                }
+                PocketCatalogRule()
+
+                if let errorMessage {
+                    PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
+                }
+                if manga.isEmpty {
+                    PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
+                } else if results.isEmpty && isLoading {
+                    ProgressView("正在继续读取书架")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 38)
+                } else if results.isEmpty {
+                    ContentUnavailableView {
+                        Label("找不到漫画", systemImage: "magnifyingglass")
+                    } description: {
+                        Text("试试其他关键词，或清除筛选条件。")
+                    } actions: {
+                        Button("清除搜索与筛选", action: clearFilters)
+                            .buttonStyle(.bordered)
+                            .tint(PocketTheme.accent)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    Text("\(results.count) 部作品")
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                    if layout == .list {
+                        list(results)
+                    } else {
+                        grid(results)
+                    }
+                    if isLoading {
+                        ProgressView("正在读取更多作品")
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 6)
+                    }
+                }
+            }
+            .frame(maxWidth: 900, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 32)
+            .frame(maxWidth: .infinity)
+        }
+        .background(PocketTheme.canvas.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .refreshable { await onRefresh() }
+    }
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("书架")
+                .font(.largeTitle.weight(.semibold))
+                .foregroundStyle(PocketTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+            if isDemo {
+                PocketCatalogDemoBadge()
+            }
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(PocketTheme.secondaryInk)
+                .accessibilityHidden(true)
+            TextField("搜索书名或作者", text: $query)
+                .textFieldStyle(.plain)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .tint(PocketTheme.accent)
+                .foregroundStyle(PocketTheme.ink)
+                .focused($searchFocused)
+                .onSubmit { searchFocused = false }
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .font(.body)
+        .padding(.leading, 12)
+        .padding(.trailing, query.isEmpty ? 12 : 0)
+        .frame(minHeight: 48)
+        .background(PocketTheme.paper, in: RoundedRectangle(cornerRadius: 10))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(searchFocused ? PocketTheme.accent : PocketTheme.controlLine)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var toolbox: some View {
+        let stack = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+            : AnyLayout(HStackLayout(spacing: 7))
+
+        return stack {
+            Menu {
+                if !libraryNames.isEmpty {
+                    Picker("书库", selection: $selectedLibrary) {
+                        Text("全部书库").tag(nil as String?)
+                        ForEach(libraryNames, id: \.self) { name in Text(name).tag(Optional(name)) }
+                    }
+                }
+                if !authors.isEmpty {
+                    Menu("作者") {
+                        Picker("作者", selection: $selectedAuthor) {
+                            Text("所有作者").tag(nil as String?)
+                            ForEach(authors, id: \.self) { name in Text(name).tag(Optional(name)) }
+                        }
+                    }
+                }
+                Toggle("有在读章节", isOn: $onlyInProgress)
+                if activeFilterCount > 0 {
+                    Button("清除筛选") {
+                        selectedLibrary = nil
+                        selectedAuthor = nil
+                        onlyInProgress = false
+                    }
+                }
+            } label: {
+                PocketCatalogToolLabel(
+                    title: activeFilterCount > 0 ? "筛选 \(activeFilterCount)" : "筛选",
+                    symbol: "line.3.horizontal.decrease",
+                    isActive: activeFilterCount > 0
+                )
+            }
+            Menu {
+                Picker("排序", selection: $order) {
+                    ForEach(CatalogOrder.allCases, id: \.self) { choice in Text(choice.label).tag(choice) }
+                }
+            } label: {
+                PocketCatalogToolLabel(title: "排序", symbol: "arrow.up.arrow.down", isActive: order != .shelf)
+            }
+            Menu {
+                Picker("布局", selection: $layout) {
+                    ForEach(CatalogLayout.allCases, id: \.self) { choice in Text(choice.label).tag(choice) }
+                }
+            } label: {
+                PocketCatalogToolLabel(
+                    title: "布局",
+                    symbol: layout == .list ? "list.bullet" : "square.grid.2x2",
+                    isActive: false
+                )
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func grid(_ items: [PocketManga]) -> some View {
+        let minimumWidth = dynamicTypeSize.isAccessibilitySize ? 142 : layout.minimumTileWidth
+        let columns = [GridItem(.adaptive(minimum: minimumWidth, maximum: 240), spacing: 12, alignment: .top)]
+
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+            ForEach(items) { item in
+                PocketCatalogTile(manga: item, showsAuthor: true) { onOpen(item) }
+            }
+        }
+    }
+
+    private func list(_ items: [PocketManga]) -> some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(items) { item in
+                Button { onOpen(item) } label: {
+                    HStack(spacing: 13) {
+                        PocketCatalogCover(artwork: item.cover)
+                            .frame(width: 52)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.title)
+                                .font(.headline)
+                                .foregroundStyle(PocketTheme.ink)
+                            if !item.author.isEmpty {
+                                Text(item.author)
+                                    .font(.subheadline)
+                                    .foregroundStyle(PocketTheme.secondaryInk)
+                            }
+                            if item.featured?.hasReadingPosition == true {
+                                Text("阅读中")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(PocketTheme.accent)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(PocketTheme.secondaryInk)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                PocketCatalogRule()
+            }
+        }
+    }
+
+    private var libraryNames: [String] {
+        Set(manga.map(\.libraryName).filter { !$0.isEmpty }).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    private var authors: [String] {
+        Set(manga.map(\.author).filter { !$0.isEmpty }).sorted {
+            $0.localizedStandardCompare($1) == .orderedAscending
+        }
+    }
+
+    private var activeFilterCount: Int {
+        (selectedLibrary == nil ? 0 : 1) + (selectedAuthor == nil ? 0 : 1) + (onlyInProgress ? 1 : 0)
+    }
+
+    private var matchingManga: [PocketManga] {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matches = manga.filter { item in
+            (selectedLibrary == nil || item.libraryName == selectedLibrary)
+                && (selectedAuthor == nil || item.author == selectedAuthor)
+                && (!onlyInProgress || item.featured?.hasReadingPosition == true)
+                && (trimmedQuery.isEmpty || item.title.localizedStandardContains(trimmedQuery)
+                    || item.author.localizedStandardContains(trimmedQuery))
+        }
+
+        switch order {
+        case .shelf:
+            return matches
+        case .title:
+            return matches.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .author:
+            return matches.sorted {
+                if $0.author.isEmpty != $1.author.isEmpty {
+                    return !$0.author.isEmpty
+                }
+                let comparison = $0.author.localizedStandardCompare($1.author)
+                if comparison == .orderedSame {
+                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                }
+                return comparison == .orderedAscending
+            }
+        }
+    }
+
+    private func clearFilters() {
+        query = ""
+        selectedLibrary = nil
+        selectedAuthor = nil
+        onlyInProgress = false
+    }
+}
+
+private extension PocketChapter {
+    var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
+}
+
+private struct PocketCatalogTile: View {
+    let manga: PocketManga
+    let showsAuthor: Bool
+    let onOpen: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 5) {
+                PocketCatalogCover(artwork: manga.cover)
+                    .accessibilityHidden(true)
+                    .overlay(alignment: .bottomTrailing) {
+                        if showsAuthor && manga.featured?.hasReadingPosition == true {
+                            Image(systemName: "bookmark.fill")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PocketTheme.accent)
+                                .padding(6)
+                                .background(PocketTheme.paper, in: RoundedRectangle(cornerRadius: 5))
+                                .padding(5)
+                                .accessibilityLabel("阅读中")
+                        }
+                    }
+                Text(manga.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PocketTheme.ink)
+                    .lineLimit(
+                        dynamicTypeSize.isAccessibilitySize ? 4 : 2,
+                        reservesSpace: !dynamicTypeSize.isAccessibilitySize
+                    )
+                if showsAuthor && !manga.author.isEmpty {
+                    Text(manga.author)
+                        .font(.caption)
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PocketCatalogCover: View {
+    let artwork: PocketArtwork?
+
+    var body: some View {
+        PocketTheme.subtle
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay { PocketCover(artwork: artwork) }
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PocketTheme.separator.opacity(0.70)) }
+    }
+}
+
+private struct PocketCatalogSectionTitle: View {
+    private let title: LocalizedStringKey
+
+    init(_ title: LocalizedStringKey) { self.title = title }
+
+    var body: some View {
+        Text(title)
+            .font(.title2.weight(.semibold))
+            .foregroundStyle(PocketTheme.ink)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+private struct PocketCatalogDemoBadge: View {
+    var body: some View {
+        Text("演示书库")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(PocketTheme.secondaryInk)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(PocketTheme.subtle, in: Capsule())
+    }
+}
+
+private struct PocketCatalogRule: View {
+    var body: some View {
+        Rectangle()
+            .fill(PocketTheme.separator)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PocketCatalogToolLabel: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let isActive: Bool
+
+    var body: some View {
+        Label(title, systemImage: symbol)
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(isActive ? PocketTheme.accent : PocketTheme.ink)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 44)
+            .background(PocketTheme.subtle, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+    }
+}
+
+private struct PocketCatalogEmpty: View {
+    let isLoading: Bool
+    let hasError: Bool
+    let onRefresh: @MainActor () async -> Void
+
+    var body: some View {
+        if isLoading {
+            ProgressView("正在读取书库")
+                .tint(PocketTheme.accent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 26)
+        } else if !hasError {
+            ContentUnavailableView {
+                Label("书架暂时是空的", systemImage: "books.vertical")
+            } actions: {
+                Button("刷新书库") { Task { await onRefresh() } }
+                    .buttonStyle(.bordered)
+                    .tint(PocketTheme.accent)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+private struct PocketCatalogError: View {
+    let message: String
+    let onRefresh: @MainActor () async -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Label(message, systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(PocketTheme.errorInk)
+            Button("重试") { Task { await onRefresh() } }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(PocketTheme.errorInk)
+                .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PocketTheme.errorSurface, in: RoundedRectangle(cornerRadius: 10))
+    }
+}

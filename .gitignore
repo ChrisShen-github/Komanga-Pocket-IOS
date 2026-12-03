@@ -1,0 +1,7 @@
+.DS_Store
+DerivedData/
+.build/
+.mac-build/
+preview.local.psd1
+xcuserdata/
+*.xcuserstate

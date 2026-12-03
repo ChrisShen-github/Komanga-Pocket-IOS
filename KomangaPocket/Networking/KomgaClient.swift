@@ -1,0 +1,484 @@
+import Foundation
+
+struct KomgaClient: Sendable {
+    private static let apiSession = ephemeralSession()
+
+    func connect(address: String, credentials: ServerCredentials) async throws -> KomgaConnection {
+        try Task.checkCancellation()
+        let baseURL = try Self.serverURL(from: address)
+        let authentication = try Self.authentication(for: credentials)
+        let session = Self.apiSession
+
+        let account: KomgaAccount = try await json(
+            "api/v2/users/me", at: baseURL, using: authentication, session: session, target: .identity
+        )
+        guard !account.id.isEmpty, !account.email.isEmpty else {
+            throw KomgaConnectionError.invalidResponse
+        }
+        let libraries: [KomgaLibrary] = try await json(
+            "api/v1/libraries", at: baseURL, using: authentication, session: session, target: .libraries
+        )
+        try Task.checkCancellation()
+        return KomgaConnection(profile: ServerProfile(baseURL: baseURL, account: account), libraries: libraries)
+    }
+
+    func catalogPage(
+        _ page: Int,
+        pageSize: Int = 24,
+        at address: URL,
+        credentials: ServerCredentials,
+        libraryNames: [String: String] = [:]
+    ) async throws -> PocketCatalogPage {
+        guard (0...Int(Int32.max)).contains(page), (1...100).contains(pageSize) else {
+            throw KomgaConnectionError.invalidCatalogPage
+        }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let body = try JSONEncoder().encode(KomgaAvailableSeriesQuery())
+        let result: KomgaCatalogPage<KomgaSeriesRecord> = try await json(
+            "api/v1/series/list", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "size", value: String(pageSize)),
+                URLQueryItem(name: "sort", value: "metadata.titleSort,asc"),
+                URLQueryItem(name: "sort", value: "name,asc")
+            ],
+            body: body
+        )
+        let nextPage = try result.nextPage(after: page)
+        let items = result.content.map { series in
+            series.manga(libraryName: libraryNames[series.libraryId] ?? "", cover: .coverReference(series.id))
+        }
+        return PocketCatalogPage(items: items, nextPage: nextPage)
+    }
+
+    func cover(seriesID: String, at address: URL, credentials: ServerCredentials) async throws -> Data {
+        guard Self.validIdentifier(seriesID) else { throw KomgaConnectionError.contentUnavailable }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        return try await image(
+            "api/v1/series/\(seriesID)/thumbnail", at: baseURL, using: authentication, session: Self.apiSession,
+            target: .content, timeout: 8
+        )
+    }
+
+    func continueReading(
+        at address: URL,
+        credentials: ServerCredentials,
+        libraryNames: [String: String] = [:]
+    ) async throws -> [PocketManga] {
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let body = try JSONEncoder().encode(KomgaBooksInProgressQuery())
+        let result: KomgaCatalogPage<KomgaBookRecord> = try await json(
+            "api/v1/books/list", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [
+                URLQueryItem(name: "size", value: "32"),
+                URLQueryItem(name: "sort", value: "readProgress.readDate,desc")
+            ],
+            body: body
+        )
+        _ = try result.nextPage(after: 0)
+        var seen: Set<String> = []
+        var items: [PocketManga] = []
+        for book in result.content {
+            guard !book.deleted, !book.media.isEPUB, !book.seriesId.isEmpty,
+                  let progress = book.readProgress, !progress.completed,
+                  progress.page > 0, progress.page <= book.media.pagesCount,
+                  seen.insert(book.seriesId).inserted else { continue }
+            items.append(book.continuingManga(libraryName: libraryNames[book.libraryId] ?? ""))
+        }
+        return items
+    }
+
+    func readProgress(bookID: String, at address: URL, credentials: ServerCredentials) async throws -> PocketServerProgress? {
+        guard Self.validIdentifier(bookID) else { throw KomgaConnectionError.contentUnavailable }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let book: KomgaBookProgressRecord = try await json(
+            "api/v1/books/\(bookID)", at: baseURL, using: authentication, session: Self.apiSession, target: .progress
+        )
+        guard book.id == bookID else { throw KomgaConnectionError.invalidResponse }
+        return book.readProgress?.serverProgress
+    }
+
+    func writeProgress(
+        bookID: String,
+        page: Int,
+        completed: Bool,
+        at address: URL,
+        credentials: ServerCredentials
+    ) async throws {
+        guard Self.validIdentifier(bookID) else { throw KomgaConnectionError.contentUnavailable }
+        guard completed || (1...Int(Int32.max)).contains(page) else {
+            throw KomgaConnectionError.progressRejected
+        }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let body = try JSONEncoder().encode(KomgaBookProgressUpdate(page: page, completed: completed))
+        _ = try await response(
+            "api/v1/books/\(bookID)/read-progress", at: baseURL, using: authentication,
+            session: Self.apiSession, accept: "application/json", query: [], body: body, method: .patch, target: .progress
+        )
+    }
+
+    func chapters(of seriesID: String, at address: URL, credentials: ServerCredentials) async throws -> [PocketChapter] {
+        try Task.checkCancellation()
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let body = try JSONEncoder().encode(KomgaSeriesBooksQuery(seriesID: seriesID))
+        let session = Self.apiSession
+
+        var chapters: [PocketChapter] = []
+        var pageNumber = 0
+        while true {
+            let page: KomgaCatalogPage<KomgaBookRecord> = try await json(
+                "api/v1/books/list", at: baseURL, using: authentication, session: session,
+                query: [
+                    URLQueryItem(name: "page", value: String(pageNumber)),
+                    URLQueryItem(name: "size", value: "100"),
+                    URLQueryItem(name: "sort", value: "metadata.numberSort,asc")
+                ],
+                body: body
+            )
+            let nextPage = try page.nextPage(after: pageNumber)
+            chapters.append(contentsOf: page.content.lazy.filter { !$0.deleted }.map(\.chapter))
+            guard let nextPage else { return chapters }
+            pageNumber = nextPage
+        }
+    }
+
+    func page(_ number: Int, bookID: String, at address: URL, credentials: ServerCredentials) async throws -> PocketArtwork {
+        try Task.checkCancellation()
+        guard number > 0, Self.validIdentifier(bookID) else {
+            throw KomgaConnectionError.pageUnavailable
+        }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let bytes = try await image(
+            "api/v1/books/\(bookID)/pages/\(number)", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [URLQueryItem(name: "convert", value: "jpeg")], target: .page
+        )
+        return .bytes(bytes)
+    }
+
+    private enum RequestTarget: Equatable, Sendable {
+        case identity
+        case libraries
+        case content
+        case page
+        case progress
+    }
+
+    private enum RequestMethod: String {
+        case get = "GET"
+        case post = "POST"
+        case patch = "PATCH"
+    }
+
+    private static func ephemeralSession() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCache = nil
+        configuration.urlCredentialStorage = nil
+        configuration.httpShouldSetCookies = false
+        configuration.timeoutIntervalForRequest = 15
+        configuration.timeoutIntervalForResource = 30
+        return URLSession(configuration: configuration, delegate: KomgaRedirectDelegate(), delegateQueue: nil)
+    }
+
+    private func json<Value: Decodable & Sendable>(
+        _ path: String,
+        at baseURL: URL,
+        using authentication: (field: String, value: String),
+        session: URLSession,
+        query: [URLQueryItem] = [],
+        body: Data? = nil,
+        target: RequestTarget = .content
+    ) async throws -> Value {
+        let (data, _) = try await response(
+            path, at: baseURL, using: authentication, session: session, accept: "application/json",
+            query: query, body: body, method: body == nil ? .get : .post, target: target
+        )
+        do {
+            return try JSONDecoder().decode(Value.self, from: data)
+        } catch {
+            throw KomgaConnectionError.invalidResponse
+        }
+    }
+
+    private func image(
+        _ path: String,
+        at baseURL: URL,
+        using authentication: (field: String, value: String),
+        session: URLSession,
+        query: [URLQueryItem] = [],
+        target: RequestTarget,
+        timeout: TimeInterval = 15
+    ) async throws -> Data {
+        let (data, http) = try await response(
+            path, at: baseURL, using: authentication, session: session, accept: "image/*",
+            query: query, target: target, timeout: timeout
+        )
+        guard !data.isEmpty, http.mimeType?.hasPrefix("image/") == true else {
+            throw KomgaConnectionError.invalidResponse
+        }
+        return data
+    }
+
+    private func response(
+        _ path: String,
+        at baseURL: URL,
+        using authentication: (field: String, value: String),
+        session: URLSession,
+        accept: String,
+        query: [URLQueryItem],
+        body: Data? = nil,
+        method: RequestMethod = .get,
+        target: RequestTarget,
+        timeout: TimeInterval = 15
+    ) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+        let endpoint = baseURL.appending(path: path, directoryHint: .notDirectory)
+        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+            throw KomgaConnectionError.invalidAddress
+        }
+        components.queryItems = query.isEmpty ? nil : query
+        guard let url = components.url else { throw KomgaConnectionError.invalidAddress }
+
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = method.rawValue
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue(authentication.value, forHTTPHeaderField: authentication.field)
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch let error as URLError {
+            try Task.checkCancellation()
+            switch error.code {
+            case .cancelled:
+                throw CancellationError()
+            case .userAuthenticationRequired, .userCancelledAuthentication:
+                throw KomgaConnectionError.invalidCredentials
+            case .timedOut:
+                throw KomgaConnectionError.timeout
+            case .notConnectedToInternet, .networkConnectionLost:
+                throw KomgaConnectionError.networkUnavailable
+            case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+                 .clientCertificateRejected, .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+                throw KomgaConnectionError.secureConnectionFailed
+            case .httpTooManyRedirects:
+                throw KomgaConnectionError.redirected
+            default:
+                throw KomgaConnectionError.unreachable
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            throw KomgaConnectionError.unreachable
+        }
+
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw KomgaConnectionError.invalidResponse }
+
+        switch http.statusCode {
+        case 200 where method != .patch, 204 where method == .patch:
+            return (data, http)
+        case 300..<400:
+            throw KomgaConnectionError.redirected
+        case 401:
+            throw KomgaConnectionError.invalidCredentials
+        case 403:
+            switch target {
+            case .identity: throw KomgaConnectionError.signInForbidden
+            case .libraries: throw KomgaConnectionError.librariesForbidden
+            case .content, .progress: throw KomgaConnectionError.contentForbidden
+            case .page: throw KomgaConnectionError.pageForbidden
+            }
+        case 400 where target == .page, 404 where target == .page:
+            throw KomgaConnectionError.pageUnavailable
+        case 400 where target == .progress && method == .patch:
+            throw KomgaConnectionError.progressRejected
+        case 404 where target == .progress:
+            throw KomgaConnectionError.contentUnavailable
+        case 404, 405, 410:
+            throw KomgaConnectionError.endpointUnavailable
+        default:
+            throw KomgaConnectionError.unexpectedStatus(http.statusCode)
+        }
+    }
+
+    private static func validIdentifier(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) || byte == 45 || byte == 95
+        }
+    }
+
+    private static func serverURL(from address: String) throws -> URL {
+        let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty,
+              input.rangeOfCharacter(from: .controlCharacters) == nil,
+              !input.contains("\\"),
+              !input.hasPrefix("/") else {
+            throw KomgaConnectionError.invalidAddress
+        }
+
+        let absoluteAddress = input.contains("://") ? input : "https://\(input)"
+        guard var components = URLComponents(string: absoluteAddress),
+              let host = components.host, !host.isEmpty,
+              host.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil else {
+            throw KomgaConnectionError.invalidAddress
+        }
+        guard components.scheme?.lowercased() == "https" else { throw KomgaConnectionError.httpsRequired }
+        if let port = components.port, !(1...65535).contains(port) {
+            throw KomgaConnectionError.invalidAddress
+        }
+
+        var path = components.percentEncodedPath
+        for segment in path.split(separator: "/") {
+            guard let decoded = String(segment).removingPercentEncoding,
+                  decoded != ".", decoded != "..",
+                  !decoded.contains("/"), !decoded.contains("\\"),
+                  decoded.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw KomgaConnectionError.invalidAddress
+            }
+        }
+        // Preserve reverse-proxy base paths, including their original percent encoding.
+        while path.last == "/" {
+            path.removeLast()
+        }
+        components.percentEncodedPath = path
+        components.scheme = "https"
+        guard let url = components.url else { throw KomgaConnectionError.invalidAddress }
+        return url
+    }
+
+    private static func authentication(for credentials: ServerCredentials) throws -> (field: String, value: String) {
+        switch credentials.kind {
+        case .password:
+            let username = credentials.username.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !username.isEmpty, !credentials.secret.isEmpty,
+                  !username.contains(":"),
+                  username.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw KomgaConnectionError.invalidPasswordInput
+            }
+            let encoded = Data("\(username):\(credentials.secret)".utf8).base64EncodedString()
+            return ("Authorization", "Basic \(encoded)")
+        case .apiKey:
+            let key = credentials.secret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty, key.utf8.allSatisfy({ (33...126).contains($0) }) else {
+                throw KomgaConnectionError.invalidAPIKeyInput
+            }
+            return ("X-API-Key", key)
+        }
+    }
+}
+
+private final class KomgaRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    nonisolated func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        guard var originalRequest = task.originalRequest,
+              let originalURL = originalRequest.url,
+              let redirectedURL = request.url,
+              let original = URLComponents(url: originalURL, resolvingAgainstBaseURL: true),
+              let redirected = URLComponents(url: redirectedURL, resolvingAgainstBaseURL: true),
+              redirected.scheme?.lowercased() == "https",
+              redirected.host?.lowercased() == original.host?.lowercased(),
+              (redirected.port ?? 443) == (original.port ?? 443),
+              redirected.user == nil, redirected.password == nil,
+              redirected.percentEncodedQuery == original.percentEncodedQuery, redirected.fragment == nil,
+              redirected.percentEncodedPath == original.percentEncodedPath + "/" else {
+            completionHandler(nil)
+            return
+        }
+
+        // A same-origin redirect may add a trailing slash to the exact API path.
+        originalRequest.url = redirectedURL
+        completionHandler(originalRequest)
+    }
+}
+
+enum KomgaConnectionError: LocalizedError {
+    case invalidAddress
+    case httpsRequired
+    case invalidPasswordInput
+    case invalidAPIKeyInput
+    case invalidCredentials
+    case signInForbidden
+    case librariesForbidden
+    case contentForbidden
+    case pageForbidden
+    case pageUnavailable
+    case contentUnavailable
+    case invalidCatalogPage
+    case progressRejected
+    case redirected
+    case endpointUnavailable
+    case invalidResponse
+    case networkUnavailable
+    case timeout
+    case secureConnectionFailed
+    case unreachable
+    case unexpectedStatus(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidAddress:
+            return "请输入 Komga 服务器的地址。地址可以包含端口或安装路径，请在下方填写账号信息。"
+        case .httpsRequired:
+            return "请使用 HTTPS 地址连接 Komga。"
+        case .invalidPasswordInput:
+            return "请输入有效的 Komga 账号和密码。"
+        case .invalidAPIKeyInput:
+            return "请输入 Komga 生成的 API Key。"
+        case .invalidCredentials:
+            return "Komga 未接受登录凭据。请检查账号、密码或 API Key。"
+        case .signInForbidden:
+            return "服务器拒绝了这次登录。请检查账号权限和服务器的访问设置。"
+        case .librariesForbidden:
+            return "已验证账号，但 Komga 拒绝读取书库。请检查这个账号的书库访问权限。"
+        case .contentForbidden:
+            return "Komga 拒绝读取这项内容。请检查账号的书库访问权限。"
+        case .pageForbidden:
+            return "Komga 拒绝读取页图。请检查这个账号的在线阅读权限。"
+        case .pageUnavailable:
+            return "这页在 Komga 上不可用，可能已被移除。"
+        case .contentUnavailable:
+            return "这项内容在 Komga 上不可用，可能已被移除。"
+        case .invalidCatalogPage:
+            return "书架页码无效，请重新载入书架。"
+        case .progressRejected:
+            return "Komga 未接受这次进度更新。请重新打开漫画后再试。"
+        case .redirected:
+            return "服务器把请求重定向到了其他地址。请输入可直接访问 Komga 的 HTTPS 地址。"
+        case .endpointUnavailable:
+            return "这个地址没有可用的 Komga API。请检查服务器地址、安装路径和 Komga 版本。"
+        case .invalidResponse:
+            return "服务器的响应与 Komga API 格式不符。请检查地址是否直接指向 Komga。"
+        case .networkUnavailable:
+            return "网络不可用或连接已中断。请检查网络后重试。"
+        case .timeout:
+            return "连接 Komga 超时。请确认服务器在线后重试。"
+        case .secureConnectionFailed:
+            return "无法建立安全连接。请检查服务器的 HTTPS 证书。"
+        case .unreachable:
+            return "无法连接到服务器。请检查服务器地址和网络。"
+        case .unexpectedStatus(let status):
+            return "服务器返回 HTTP \(status)。请稍后重试，或检查服务器状态。"
+        }
+    }
+}
