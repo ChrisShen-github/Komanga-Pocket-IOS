@@ -27,7 +27,7 @@ struct PocketCatalogHome: View {
                 if showsBrowsing {
                     catalogContents
                 } else {
-                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh, showsWelcomePanel: true)
+                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
                 }
             }
             .frame(maxWidth: 820, alignment: .leading)
@@ -801,49 +801,35 @@ private struct PocketCatalogToolLabel: View {
 private struct PocketCatalogServerPrompt: View {
     let onAddServer: (() -> Void)?
     let onRefresh: @MainActor () async -> Void
-    var showsWelcomePanel = false
 
     var body: some View {
         if let onAddServer {
-            if showsWelcomePanel {
-                VStack(spacing: 18) {
-                    Image("WelcomeMangaPanel")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 396)
-                        .clipShape(.rect(cornerRadius: 5))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 5).strokeBorder(PocketTheme.separator)
-                        }
-                        .accessibilityHidden(true)
-
-                    VStack(spacing: 12) {
-                        Text("尚未连接漫画库")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(PocketTheme.ink)
-                            .accessibilityAddTraits(.isHeader)
-                        addServerButton(action: onAddServer)
+            VStack(spacing: 18) {
+                Image("WelcomeMangaPanel")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: 396)
+                    .clipShape(.rect(cornerRadius: 5))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5).strokeBorder(PocketTheme.separator)
                     }
-                    .multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-            } else {
-                ContentUnavailableView {
+                    .accessibilityHidden(true)
+
+                VStack(spacing: 12) {
                     Text("尚未连接漫画库")
-                } actions: {
-                    addServerButton(action: onAddServer)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(PocketTheme.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Button("添加 Komga 服务器", action: onAddServer)
+                        .buttonStyle(PocketPrimaryButtonStyle())
+                        .accessibilityIdentifier("catalog-add-server")
                 }
-                .frame(maxWidth: .infinity)
+                .multilineTextAlignment(.center)
             }
+            .frame(maxWidth: .infinity)
         } else {
             PocketCatalogEmpty(isLoading: true, hasError: false, onRefresh: onRefresh)
         }
-    }
-
-    private func addServerButton(action: @escaping () -> Void) -> some View {
-        Button("添加 Komga 服务器", action: action)
-            .buttonStyle(PocketPrimaryButtonStyle())
-            .accessibilityIdentifier("catalog-add-server")
     }
 }
 
@@ -860,7 +846,7 @@ private struct PocketCatalogEmpty: View {
                 .padding(.vertical, 26)
         } else if !hasError {
             ContentUnavailableView {
-                Label("漫画库暂无作品", systemImage: "square.grid.2x2")
+                Label("漫画库暂无作品", systemImage: "books.vertical")
             } actions: {
                 Button("刷新漫画库") { Task { await onRefresh() } }
                     .buttonStyle(.bordered)

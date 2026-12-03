@@ -213,7 +213,7 @@ struct PocketCollectionTabs: View {
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("ipad-sidebar-wordmark")
                     Label("首页", systemImage: "house").tag(Tab.home)
-                    Label("漫画库", systemImage: "square.grid.2x2").tag(Tab.library)
+                    Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
                     Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
                 }
             } detail: {
@@ -227,7 +227,7 @@ struct PocketCollectionTabs: View {
         } else {
             TabView(selection: $tab) {
                 homeTab.tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
-                libraryTab.tabItem { Label("漫画库", systemImage: "square.grid.2x2") }.tag(Tab.library)
+                libraryTab.tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
                 accountTab.tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
             }
         }
