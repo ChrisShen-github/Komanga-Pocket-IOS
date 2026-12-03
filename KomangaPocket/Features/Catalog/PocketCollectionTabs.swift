@@ -13,6 +13,11 @@ struct PocketCollectionTabs: View {
         var id: String { chapter.id }
     }
 
+    private struct CoverWarmupRequest: Equatable {
+        let scope: PocketProgressScope
+        let catalogRevision: Int
+    }
+
     let connection: ConnectionModel
     let profile: ServerProfile?
     @Binding var appearance: PocketAppearance
@@ -41,6 +46,8 @@ struct PocketCollectionTabs: View {
     @State private var reading: ReadingSelection?
     @State private var readerChapters: [PocketChapter] = []
     @State private var showingCachedCatalog = false
+    @State private var catalogRevision = 0
+    @State private var warmedCatalogRevision: Int?
     @State private var didOpenDemoReader = false
 
     init(
@@ -114,16 +121,35 @@ struct PocketCollectionTabs: View {
     private var errorMessage: String? { isDemo ? nil : loadError ?? connection.connectionError }
     private var isLoading: Bool { !isDemo && (isFetching || connection.isWorking) }
 
+    private var coverWarmupRequest: CoverWarmupRequest? {
+        guard !isDemo, scenePhase == .active, reading == nil,
+              connection.networkAvailable, connection.libraries != nil,
+              warmedCatalogRevision != catalogRevision, !series.isEmpty,
+              didLoad || showingCachedCatalog || !isFetching,
+              let scope = connection.progressScope else { return nil }
+        return CoverWarmupRequest(scope: scope, catalogRevision: catalogRevision)
+    }
+
     var body: some View {
+        let warmup = coverWarmupRequest
         navigation
         .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { closeReader() } })) {
             if let reading { reader(reading) }
         }
         .modifier(conflictDialog(inReader: false))
-        .environment(\.pocketCoverLoader, isDemo ? nil : PocketCoverLoader(allowsNetwork: connection.libraries != nil) { id in
-            try await connection.cover(seriesID: id)
-        })
+        .environment(\.pocketCoverLoader, coverLoader)
         .task(id: connection.progressScope) { await restoreCatalog() }
+        .task(id: warmup, priority: .utility) {
+            guard let warmup else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(350))
+                try await connection.warmMissingCovers(in: series.map(\.id), scope: warmup.scope)
+                try Task.checkCancellation()
+                warmedCatalogRevision = warmup.catalogRevision
+            } catch {
+                // Browsing and foreground cover requests continue independently of this pass.
+            }
+        }
         .task(id: connection.libraries != nil) {
             if demoScreen == .reader, !didOpenDemoReader,
                let manga = homeItems.first, let chapter = manga.featured {
@@ -143,6 +169,13 @@ struct PocketCollectionTabs: View {
             } else if let reading {
                 progress.flush(bookID: reading.chapter.id, connection: connection)
             }
+        }
+    }
+
+    private var coverLoader: PocketCoverLoader? {
+        guard !isDemo, let scope = connection.progressScope else { return nil }
+        return PocketCoverLoader(allowsNetwork: connection.libraries != nil, scope: scope) { id in
+            try await connection.cover(seriesID: id)
         }
     }
 
@@ -400,6 +433,7 @@ struct PocketCollectionTabs: View {
             series = loaded
             showingCachedCatalog = false
             didLoad = true
+            catalogRevision += 1
             if let scope = connection.progressScope { try? await connection.media.saveCatalog(loaded, in: scope) }
         } catch {
             if !Task.isCancelled {

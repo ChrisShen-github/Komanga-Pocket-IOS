@@ -11,6 +11,7 @@ final class ConnectionModel {
     let media = PocketMediaStore.shared
     let downloads = PocketDownloadModel()
     @ObservationIgnored private var credentials: ServerCredentials?
+    @ObservationIgnored private var coverCacheGeneration = 0
 
     private(set) var didRestore = false
     private(set) var savedServers: [SavedKomgaServer] = []
@@ -21,6 +22,7 @@ final class ConnectionModel {
     private(set) var initialAddress = ""
     private(set) var signInError: String?
     private(set) var connectionError: String?
+    private(set) var networkAvailable = true
 
     var progressScope: PocketProgressScope? {
         profile.map { PocketProgressScope(server: $0.baseURL, accountID: $0.account.id) }
@@ -117,6 +119,7 @@ final class ConnectionModel {
         for await isAvailable in availability {
             let reconnected = previous == false && isAvailable
             previous = isAvailable
+            networkAvailable = isAvailable
             if reconnected && connectionError != nil { await refresh() }
         }
     }
@@ -140,7 +143,10 @@ final class ConnectionModel {
     }
 
     func clearCache(in scope: PocketProgressScope) async throws {
-        if scope == progressScope { covers.reset() }
+        if scope == progressScope {
+            coverCacheGeneration += 1
+            covers.reset()
+        }
         try await media.clearCache(in: scope)
     }
 
@@ -173,7 +179,38 @@ final class ConnectionModel {
         return try await client.collectionSeries(id, at: scope.server, credentials: credentials, libraryNames: names(of: libraries))
     }
 
-    func cover(seriesID: String) async throws -> Data {
+    func warmMissingCovers(in seriesIDs: [String], scope: PocketProgressScope) async throws {
+        let generation = coverCacheGeneration
+        for id in seriesIDs {
+            try Task.checkCancellation()
+            let status = await media.coverWarmupStatus(for: id, in: scope)
+            guard scope == progressScope, generation == coverCacheGeneration,
+                  networkAvailable, libraries != nil else { throw CancellationError() }
+            switch status {
+            case .cached:
+                continue
+            case .full:
+                return
+            case .missing:
+                break
+            }
+            do {
+                _ = try await cover(seriesID: id, allowsEviction: false)
+                try Task.checkCancellation()
+                let event = PocketCoverWarmupEvent(scope: scope, seriesID: id)
+                NotificationCenter.default.post(name: PocketCoverWarmupEvent.name, object: event)
+            } catch let error as KomgaConnectionError {
+                switch error {
+                case .endpointUnavailable, .invalidResponse:
+                    continue
+                default:
+                    throw error
+                }
+            }
+        }
+    }
+
+    func cover(seriesID: String, allowsEviction: Bool = true) async throws -> Data {
         guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
         let data = try await covers.data(for: seriesID, scope: scope) { [weak self, client, media] in
             guard self?.progressScope == scope else { throw CancellationError() }
@@ -186,7 +223,7 @@ final class ConnectionModel {
                 let data = try await client.cover(seriesID: seriesID, at: scope.server, credentials: credentials)
                 try Task.checkCancellation()
                 guard self?.progressScope == scope else { throw CancellationError() }
-                try? await media.cacheCover(data, for: seriesID, in: scope)
+                try? await media.cacheCover(data, for: seriesID, in: scope, allowsEviction: allowsEviction)
                 return data
             } catch {
                 try Task.checkCancellation()

@@ -15,7 +15,7 @@ struct MediaReadingChecks {
             try? await store.removeAccount(in: scope)
             throw error
         }
-        print("Disk catalog and covers, complete offline downloads, cache isolation, and reader prefetch passed.")
+        print("Disk catalog, cover warmup, complete offline downloads, cache isolation, and reader prefetch passed.")
     }
 
     private static func checkMedia(_ store: PocketMediaStore, scope: PocketProgressScope, foreignScope: PocketProgressScope) async throws {
@@ -23,10 +23,17 @@ struct MediaReadingChecks {
         let manga = PocketManga(id: "check-series", title: "Media check", author: "", summary: "", libraryName: "Test", cover: .coverReference("check-series"), featured: nil)
         let chapter = PocketChapter(id: "check-chapter", title: "Chapter", pageCount: 2, currentPage: nil, isRead: false)
 
+        let missingCover = await store.coverWarmupStatus(for: manga.id, in: scope)
+        guard case .missing = missingCover else { preconditionFailure("Expected a missing cover before warmup.") }
         try await store.saveCatalog([manga], in: scope)
-        try await store.cacheCover(image, for: manga.id, in: scope)
+        try await store.cacheCover(image, for: manga.id, in: scope, allowsEviction: false)
         try await store.saveChapters([chapter], for: manga.id, in: scope)
         let reopened = PocketMediaStore()
+        let warmedCover = await reopened.coverWarmupStatus(for: manga.id, in: scope)
+        let foreignCover = await reopened.coverWarmupStatus(for: manga.id, in: foreignScope)
+        guard case .cached = warmedCover, case .missing = foreignCover else {
+            preconditionFailure("A warmed cover should remain cached for its own account only.")
+        }
         let snapshot = await reopened.catalog(in: scope)
         let cover = await reopened.cover(for: manga.id, in: scope)
         let chapters = await reopened.chapters(for: manga.id, in: scope)

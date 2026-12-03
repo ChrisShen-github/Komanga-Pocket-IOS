@@ -1,9 +1,17 @@
+import Combine
 import SwiftUI
 import UIKit
 
 struct PocketCoverLoader: Sendable {
-    var allowsNetwork = true
+    let allowsNetwork: Bool
+    let scope: PocketProgressScope
     let load: @MainActor @Sendable (String) async throws -> Data
+}
+
+struct PocketCoverWarmupEvent: Sendable {
+    static let name = Notification.Name("PocketCoverWarmupEvent")
+    let scope: PocketProgressScope
+    let seriesID: String
 }
 
 private struct PocketCoverLoaderKey: EnvironmentKey {
@@ -42,6 +50,7 @@ struct PocketArtworkView: View {
     private struct CoverRequest: Hashable {
         let artwork: PocketArtwork
         let allowsNetwork: Bool
+        let revision: Int
     }
 
     let artwork: PocketArtwork
@@ -49,6 +58,7 @@ struct PocketArtworkView: View {
 
     @Environment(\.pocketCoverLoader) private var coverLoader
     @State private var loadedCover: (seriesID: String, image: UIImage)?
+    @State private var coverRevision = 0
 
     var body: some View {
         Group {
@@ -61,7 +71,15 @@ struct PocketArtworkView: View {
                     .foregroundStyle(PocketTheme.quietInk)
             }
         }
-        .task(id: CoverRequest(artwork: artwork, allowsNetwork: coverLoader?.allowsNetwork == true)) { await fetchCover() }
+        .task(id: CoverRequest(
+            artwork: artwork, allowsNetwork: coverLoader?.allowsNetwork == true, revision: coverRevision
+        )) { await fetchCover() }
+        .onReceive(NotificationCenter.default.publisher(for: PocketCoverWarmupEvent.name)) { notification in
+            guard case .coverReference(let id) = artwork, loadedCover?.seriesID != id,
+                  let event = notification.object as? PocketCoverWarmupEvent,
+                  event.scope == coverLoader?.scope, event.seriesID == id else { return }
+            coverRevision += 1
+        }
     }
 
     var bitmap: UIImage? {

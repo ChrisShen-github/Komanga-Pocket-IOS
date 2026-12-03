@@ -21,6 +21,12 @@ struct PocketOfflineDownload: Codable, Identifiable, Sendable {
 actor PocketMediaStore {
     static let shared = PocketMediaStore()
 
+    enum CoverWarmupStatus {
+        case cached
+        case missing
+        case full
+    }
+
     private struct CoverEntry {
         let url: URL
         let bytes: Int64
@@ -35,6 +41,7 @@ actor PocketMediaStore {
     private let files = FileManager.default
     private let maximumCoverBytes: Int64 = 96 * 1_024 * 1_024
     private let maximumCoverFiles = 800
+    private let maximumSingleCoverBytes = 4 * 1_024 * 1_024
     private let maximumCatalogBytes = 32 * 1_024 * 1_024
     private var coverEntries: [URL: CoverEntry]?
 
@@ -78,10 +85,29 @@ actor PocketMediaStore {
         return data
     }
 
-    func cacheCover(_ bytes: Data, for seriesID: String, in scope: PocketProgressScope) throws {
-        guard let url = coverURL(for: seriesID, in: scope) else { throw PocketMediaError.storageUnavailable }
-        guard bytes.count <= 4 * 1_024 * 1_024, Self.isCompleteImage(bytes) else { return }
+    func coverWarmupStatus(for seriesID: String, in scope: PocketProgressScope) -> CoverWarmupStatus {
+        guard let url = coverURL(for: seriesID, in: scope) else { return .full }
+        if files.fileExists(atPath: url.path) { return .cached }
         var entries = coverEntries ?? indexCovers()
+        entries.removeValue(forKey: url)
+        coverEntries = entries
+        let bytes = entries.values.reduce(Int64(0)) { $0 + $1.bytes }
+        // Leave room for one complete image before starting its transfer.
+        guard entries.count < maximumCoverFiles,
+              bytes <= maximumCoverBytes - Int64(maximumSingleCoverBytes) else { return .full }
+        return .missing
+    }
+
+    func cacheCover(_ bytes: Data, for seriesID: String, in scope: PocketProgressScope, allowsEviction: Bool = true) throws {
+        try Task.checkCancellation()
+        guard let url = coverURL(for: seriesID, in: scope) else { throw PocketMediaError.storageUnavailable }
+        guard bytes.count <= maximumSingleCoverBytes, Self.isCompleteImage(bytes) else { return }
+        var entries = coverEntries ?? indexCovers()
+        if !allowsEviction {
+            let otherBytes = entries.values.reduce(Int64(0)) { $0 + $1.bytes } - (entries[url]?.bytes ?? 0)
+            guard entries.count < maximumCoverFiles || entries[url] != nil,
+                  otherBytes + Int64(bytes.count) <= maximumCoverBytes else { return }
+        }
         try write(bytes, at: url)
         try? files.setAttributes([.creationDate: Date.now], ofItemAtPath: url.path)
         entries[url] = CoverEntry(url: url, bytes: Int64(bytes.count), lastUsed: .now)
