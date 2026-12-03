@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 
 @MainActor
@@ -6,10 +7,14 @@ import Observation
 final class ConnectionModel {
     private let client = KomgaClient()
     private let store = ConnectionStore()
-    private let covers = PocketCoverRequests()
+    private let covers = PocketImageRequests(maximumActiveRequests: 4, countLimit: 160, totalCostLimit: 28 * 1024 * 1024)
+    let media = PocketMediaStore.shared
+    let downloads = PocketDownloadModel()
     @ObservationIgnored private var credentials: ServerCredentials?
 
     private(set) var didRestore = false
+    private(set) var savedServers: [SavedKomgaServer] = []
+    private(set) var activeServerID: UUID?
     private(set) var profile: ServerProfile?
     private(set) var libraries: [KomgaLibrary]?
     private(set) var isWorking = false
@@ -26,9 +31,9 @@ final class ConnectionModel {
 
         initialAddress = store.lastAddress ?? ""
         do {
-            if let (savedProfile, savedCredentials) = try store.load() {
-                profile = savedProfile
-                credentials = savedCredentials
+            savedServers = try store.savedServers()
+            if let (server, savedCredentials) = try store.load() {
+                activate(server, credentials: savedCredentials)
             }
         } catch {
             signInError = error.localizedDescription
@@ -37,8 +42,9 @@ final class ConnectionModel {
         await refresh()
     }
 
-    func connect(address: String, credentials: ServerCredentials) async {
-        guard !isWorking, profile == nil else { return }
+    @discardableResult
+    func connect(address: String, credentials: ServerCredentials) async -> Bool {
+        guard !isWorking else { return false }
 
         isWorking = true
         signInError = nil
@@ -47,14 +53,29 @@ final class ConnectionModel {
         do {
             let result = try await client.connect(address: address, credentials: credentials)
             try Task.checkCancellation()
-            try store.save(profile: result.profile, credentials: credentials)
-            self.credentials = credentials
+            let server = try store.save(profile: result.profile, credentials: credentials)
+            savedServers = try store.savedServers()
+            activate(server, credentials: credentials)
             apply(result)
+            return true
         } catch {
             if !Task.isCancelled {
                 signInError = error.localizedDescription
             }
+            return false
         }
+    }
+
+    func selectServer(_ id: UUID) async throws {
+        guard !isWorking, id != activeServerID else { return }
+        let (server, credentials) = try store.select(id)
+        activate(server, credentials: credentials)
+        await refresh()
+    }
+
+    func renameServer(_ id: UUID, to name: String) throws {
+        try store.rename(id, to: name)
+        savedServers = try store.savedServers()
     }
 
     func refresh() async {
@@ -85,15 +106,42 @@ final class ConnectionModel {
         }
     }
 
-    func disconnect() throws {
+    func watchNetworkAvailability() async {
+        let monitor = NWPathMonitor()
+        let availability = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            monitor.pathUpdateHandler = { path in continuation.yield(path.status == .satisfied) }
+            continuation.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "com.chrisshen.komangapocket.connectivity"))
+        }
+        var previous: Bool?
+        for await isAvailable in availability {
+            let reconnected = previous == false && isAvailable
+            previous = isAvailable
+            if reconnected && connectionError != nil { await refresh() }
+        }
+    }
+
+    func removeServer(_ server: SavedKomgaServer) async throws {
         guard !isWorking else { return }
-        try store.clear()
-        profile = nil
-        credentials = nil
-        libraries = nil
-        covers.reset()
-        connectionError = nil
-        signInError = nil
+        if activeServerID == server.id { await downloads.activate(nil) }
+        try store.remove(server.id)
+        savedServers = try store.savedServers()
+        if activeServerID == server.id {
+            deactivate()
+            if let (next, credentials) = try store.load() {
+                activate(next, credentials: credentials)
+                await refresh()
+            }
+        }
+        PocketReadingStore().clear(scope: server.scope)
+        PocketBookmarks.removeAccount(server.scope)
+        PocketFavoritesModel.removeAccount(server.scope)
+        try await media.removeAccount(in: server.scope)
+    }
+
+    func clearCache(in scope: PocketProgressScope) async throws {
+        if scope == progressScope { covers.reset() }
+        try await media.clearCache(in: scope)
     }
 
     func catalogPage(_ page: Int) async throws -> PocketCatalogPage {
@@ -110,23 +158,71 @@ final class ConnectionModel {
         )
     }
 
-    func cover(seriesID: String) async throws -> Data {
+    func recentSeries(_ feed: PocketRecentSeriesFeed) async throws -> [PocketManga] {
+        let (scope, credentials, libraries) = try authorizedCatalog()
+        return try await client.recentSeries(feed, at: scope.server, credentials: credentials, libraryNames: names(of: libraries))
+    }
+
+    func collections() async throws -> [PocketServerCollection] {
         let (scope, credentials, _) = try authorizedCatalog()
-        let data = try await covers.data(for: seriesID, scope: scope) { [client] in
-            try await client.cover(seriesID: seriesID, at: scope.server, credentials: credentials)
+        return try await client.collections(at: scope.server, credentials: credentials)
+    }
+
+    func collectionSeries(_ id: String) async throws -> [PocketManga] {
+        let (scope, credentials, libraries) = try authorizedCatalog()
+        return try await client.collectionSeries(id, at: scope.server, credentials: credentials, libraryNames: names(of: libraries))
+    }
+
+    func cover(seriesID: String) async throws -> Data {
+        guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
+        let data = try await covers.data(for: seriesID, scope: scope) { [weak self, client, media] in
+            guard self?.progressScope == scope else { throw CancellationError() }
+            if self?.libraries == nil {
+                if let cached = await media.cover(for: seriesID, in: scope) { return cached }
+                throw CatalogAccessError.notConnected
+            }
+            if let fresh = await media.cover(for: seriesID, in: scope, freshWithin: 7 * 86_400) { return fresh }
+            do {
+                let data = try await client.cover(seriesID: seriesID, at: scope.server, credentials: credentials)
+                try Task.checkCancellation()
+                guard self?.progressScope == scope else { throw CancellationError() }
+                try? await media.cacheCover(data, for: seriesID, in: scope)
+                return data
+            } catch {
+                try Task.checkCancellation()
+                if let cached = await media.cover(for: seriesID, in: scope) { return cached }
+                throw error
+            }
         }
         guard scope == progressScope else { throw CatalogAccessError.notConnected }
         return data
     }
 
     func chapters(of mangaID: String) async throws -> [PocketChapter] {
-        guard let profile, let credentials else { throw CatalogAccessError.notConnected }
-        return try await client.chapters(of: mangaID, at: profile.baseURL, credentials: credentials)
+        let (scope, credentials, _) = try authorizedCatalog()
+        let result = try await client.chapters(of: mangaID, at: scope.server, credentials: credentials)
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        try? await media.saveChapters(result, for: mangaID, in: scope)
+        return result
     }
 
     func page(_ number: Int, bookID: String) async throws -> PocketArtwork {
-        guard let profile, let credentials else { throw CatalogAccessError.notConnected }
-        return try await client.page(number, bookID: bookID, at: profile.baseURL, credentials: credentials)
+        guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
+        if let data = await media.downloadedPage(number, bookID: bookID, in: scope), scope == progressScope {
+            return .bytes(data)
+        }
+        guard scope == progressScope else { throw CancellationError() }
+        let result = try await client.page(number, bookID: bookID, at: scope.server, credentials: credentials)
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        return result
+    }
+
+    func downloadPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
+        let artwork = try await page(number, bookID: chapter.id)
+        guard case .bytes(let bytes) = artwork else { throw KomgaConnectionError.pageUnavailable }
+        return bytes
     }
 
     func readProgress(bookID: String, scope: PocketProgressScope) async throws -> PocketServerProgress? {
@@ -150,121 +246,29 @@ final class ConnectionModel {
         Dictionary(libraries.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
+    private func activate(_ server: SavedKomgaServer, credentials: ServerCredentials) {
+        deactivate()
+        activeServerID = server.id
+        profile = server.profile
+        self.credentials = credentials
+        initialAddress = server.profile.baseURL.absoluteString
+    }
+
+    private func deactivate() {
+        activeServerID = nil
+        profile = nil
+        credentials = nil
+        libraries = nil
+        covers.reset()
+        connectionError = nil
+        signInError = nil
+    }
+
     private func apply(_ result: KomgaConnection) {
         profile = result.profile
         libraries = result.libraries
         initialAddress = result.profile.baseURL.absoluteString
         connectionError = nil
-    }
-}
-
-@MainActor
-private final class PocketCoverRequests {
-    private struct Request {
-        let id = UUID()
-        let load: @MainActor () async throws -> Data
-        var waiters: [UUID: CheckedContinuation<Data, Error>] = [:]
-    }
-
-    private let cache = NSCache<NSString, NSData>()
-    private let maximumActiveRequests = 4
-    private var scope: PocketProgressScope?
-    private var requests: [String: Request] = [:]
-    private var queue: [String] = []
-    private var active: [UUID: Task<Void, Never>] = [:]
-
-    init() {
-        cache.countLimit = 160
-        cache.totalCostLimit = 28 * 1024 * 1024
-    }
-
-    func data(
-        for seriesID: String,
-        scope: PocketProgressScope,
-        load: @escaping @MainActor () async throws -> Data
-    ) async throws -> Data {
-        try Task.checkCancellation()
-        if scope != self.scope {
-            reset()
-            self.scope = scope
-        }
-        if let cached = cache.object(forKey: seriesID as NSString) { return cached as Data }
-
-        let waiterID = UUID()
-        let data: Data = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard !Task.isCancelled, self.scope == scope else {
-                    continuation.resume(throwing: CancellationError())
-                    return
-                }
-                if requests[seriesID] == nil {
-                    requests[seriesID] = Request(load: load)
-                    queue.append(seriesID)
-                }
-                requests[seriesID]?.waiters[waiterID] = continuation
-                startQueuedRequests()
-            }
-        } onCancel: {
-            Task { @MainActor in self.cancel(waiterID, for: seriesID) }
-        }
-        try Task.checkCancellation()
-        guard self.scope == scope else { throw CancellationError() }
-        return data
-    }
-
-    func reset() {
-        scope = nil
-        cache.removeAllObjects()
-        queue.removeAll()
-        let abandoned = requests
-        requests.removeAll()
-        for task in active.values { task.cancel() }
-        for request in abandoned.values {
-            for waiter in request.waiters.values { waiter.resume(throwing: CancellationError()) }
-        }
-    }
-
-    private func cancel(_ waiterID: UUID, for seriesID: String) {
-        guard let requestID = requests[seriesID]?.id,
-              let waiter = requests[seriesID]?.waiters.removeValue(forKey: waiterID) else { return }
-        waiter.resume(throwing: CancellationError())
-        if requests[seriesID]?.waiters.isEmpty == true {
-            requests.removeValue(forKey: seriesID)
-            queue.removeAll { $0 == seriesID }
-            active[requestID]?.cancel()
-        }
-    }
-
-    private func startQueuedRequests() {
-        while active.count < maximumActiveRequests, !queue.isEmpty {
-            let seriesID = queue.removeFirst()
-            guard let request = requests[seriesID] else { continue }
-            let requestID = request.id
-            let load = request.load
-            active[requestID] = Task { [weak self] in
-                let result: Result<Data, Error>
-                do {
-                    try Task.checkCancellation()
-                    result = .success(try await load())
-                } catch {
-                    result = .failure(error)
-                }
-                self?.finish(requestID, for: seriesID, result: result)
-            }
-        }
-    }
-
-    private func finish(_ requestID: UUID, for seriesID: String, result: Result<Data, Error>) {
-        // Count canceled transfers until they exit, so replacements cannot exceed the concurrency limit.
-        active.removeValue(forKey: requestID)
-        if let request = requests[seriesID], request.id == requestID {
-            requests.removeValue(forKey: seriesID)
-            if case .success(let data) = result {
-                cache.setObject(data as NSData, forKey: seriesID as NSString, cost: data.count)
-            }
-            for waiter in request.waiters.values { waiter.resume(with: result) }
-        }
-        startQueuedRequests()
     }
 }
 

@@ -8,6 +8,7 @@ struct PocketCollectionTabs: View {
     private struct ReadingSelection: Identifiable {
         let manga: PocketManga
         let chapter: PocketChapter
+        let pipeline: PocketPagePipeline?
 
         var id: String { chapter.id }
     }
@@ -19,18 +20,27 @@ struct PocketCollectionTabs: View {
     private let onExitDemo: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @AppStorage("pocket.reader.rightToLeft") private var rightToLeft = true
     @State private var progress = PocketReadingModel()
+    @State private var favorites = PocketFavoritesModel()
+    @State private var bookmarks = PocketBookmarks()
     @State private var tab: Tab
-    @State private var homePath: [PocketManga] = []
+    @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
     @State private var serverRecents: [PocketManga] = []
+    @State private var recentlyAdded: [PocketManga] = []
+    @State private var recentlyUpdated: [PocketManga] = []
+    @State private var collections: [PocketServerCollection] = []
+    @State private var pendingCatalogItems: [PocketManga] = []
     @State private var pendingCatalogPage: Int?
     @State private var didLoad = false
     @State private var isFetching = false
     @State private var loadError: String?
     @State private var reading: ReadingSelection?
+    @State private var readerChapters: [PocketChapter] = []
+    @State private var showingCachedCatalog = false
     @State private var didOpenDemoReader = false
 
     init(
@@ -58,7 +68,7 @@ struct PocketCollectionTabs: View {
     private var libraryItems: [PocketManga] {
         if isDemo { return PocketDemoCatalog.manga }
         let active = Dictionary(activeSeries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return series.map { active[$0.id] ?? $0 }
+        return series.map { manga in active[manga.id].map { manga.featuring($0.featured) } ?? manga }
     }
 
     private var homeItems: [PocketManga] {
@@ -105,80 +115,149 @@ struct PocketCollectionTabs: View {
     private var isLoading: Bool { !isDemo && (isFetching || connection.isWorking) }
 
     var body: some View {
-        TabView(selection: $tab) {
-            NavigationStack(path: $homePath) {
-                PocketCatalogHome(
-                    manga: homeItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                    onRefresh: reload, onSearch: { tab = .library }, onOpen: { homePath.append($0) }, onContinue: openReader
-                )
-                .navigationDestination(for: PocketManga.self, destination: detail)
-            }
-            .tabItem { Label("首页", systemImage: "house") }
-            .tag(Tab.home)
-
-            NavigationStack(path: $libraryPath) {
-                PocketCatalogLibrary(
-                    manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                    onRefresh: reload, onOpen: { libraryPath.append($0) }
-                )
-                .navigationDestination(for: PocketManga.self, destination: detail)
-            }
-            .tabItem { Label("漫画库", systemImage: "books.vertical") }
-            .tag(Tab.library)
-
-            NavigationStack {
-                if let profile {
-                    PocketAccountView(connection: connection, profile: profile, appearance: $appearance)
-                } else {
-                    demoAccount
-                }
-            }
-            .tabItem { Label("我的", systemImage: "person.crop.circle") }
-            .tag(Tab.me)
-        }
-        .fullScreenCover(item: $reading) { selection in
-            PocketMangaReader(
-                mangaTitle: selection.manga.title,
-                chapter: selection.chapter,
-                isDemo: isDemo,
-                loadPage: { number in
-                    if isDemo { return .pageTile(number - 1) }
-                    return try await connection.page(number, bookID: selection.chapter.id)
-                },
-                onClose: {
-                    if !isDemo { progress.flush(bookID: selection.chapter.id, connection: connection) }
-                    reading = nil
-                },
-                onPageRead: { page, complete in
-                    if !isDemo {
-                        progress.record(page: page, completed: complete, manga: selection.manga,
-                                        chapter: selection.chapter, connection: connection)
-                    }
-                },
-                syncStatus: isDemo ? nil : progress.syncStatus(bookID: selection.chapter.id),
-                isRightToLeft: rightToLeft
-            )
-            .modifier(conflictDialog(inReader: true))
+        navigation
+        .fullScreenCover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { closeReader() } })) {
+            if let reading { reader(reading) }
         }
         .modifier(conflictDialog(inReader: false))
-        .environment(\.pocketCoverLoader, isDemo ? nil : PocketCoverLoader { id in try await connection.cover(seriesID: id) })
+        .environment(\.pocketCoverLoader, isDemo ? nil : PocketCoverLoader(allowsNetwork: connection.libraries != nil) { id in
+            try await connection.cover(seriesID: id)
+        })
+        .task(id: connection.progressScope) { await restoreCatalog() }
         .task(id: connection.libraries != nil) {
-            progress.activate(isDemo ? nil : connection.progressScope)
             if demoScreen == .reader, !didOpenDemoReader,
                let manga = homeItems.first, let chapter = manga.featured {
                 didOpenDemoReader = true
-                openReader(manga, chapter)
+                openReader(manga, chapter, chapters: PocketDemoCatalog.chapters)
             }
             if !isDemo, !didLoad, connection.libraries != nil { await refreshShelf() }
         }
         .onChange(of: scenePhase) { _, phase in
             guard !isDemo else { return }
             if phase == .active {
-                Task { await progress.retryPending(connection: connection); await fetchRecents() }
+                Task {
+                    if connection.connectionError != nil { await connection.refresh() }
+                    await progress.retryPending(connection: connection)
+                    await fetchRecents()
+                }
             } else if let reading {
                 progress.flush(bookID: reading.chapter.id, connection: connection)
             }
         }
+    }
+
+    @ViewBuilder
+    private var navigation: some View {
+        if horizontalSizeClass == .regular {
+            NavigationSplitView {
+                List(selection: Binding<Tab?>(get: { tab }, set: { if let value = $0 { tab = value } })) {
+                    Label("首页", systemImage: "house").tag(Tab.home)
+                    Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
+                    Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
+                }
+                .navigationTitle("Komanga Pocket")
+            } detail: {
+                switch tab {
+                case .home: homeTab
+                case .library: libraryTab
+                case .me: accountTab
+                }
+            }
+            .navigationSplitViewStyle(.balanced)
+        } else {
+            TabView(selection: $tab) {
+                homeTab.tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
+                libraryTab.tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
+                accountTab.tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
+            }
+        }
+    }
+
+    private var homeTab: some View {
+        NavigationStack(path: $homePath) {
+            PocketCatalogHome(
+                manga: homeItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
+                onRefresh: reload, onSearch: { tab = .library }, onOpen: { homePath.append($0) },
+                onContinue: { openReader($0, $1) }, recentlyAdded: recentlyAdded,
+                recentlyUpdated: recentlyUpdated, collections: collections,
+                onOpenCollection: { homePath.append($0) }
+            )
+            .navigationDestination(for: PocketManga.self, destination: detail)
+            .navigationDestination(for: PocketServerCollection.self) { collection in
+                PocketServerCollectionView(collection: collection, load: { try await connection.collectionSeries(collection.id) }) {
+                    homePath.append($0)
+                }
+            }
+        }
+    }
+
+    private var libraryTab: some View {
+        NavigationStack(path: $libraryPath) {
+            PocketCatalogLibrary(
+                manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
+                onRefresh: reload, onOpen: { libraryPath.append($0) }, favoriteFolders: favorites.folders
+            )
+            .navigationDestination(for: PocketManga.self, destination: detail)
+        }
+    }
+
+    private var accountTab: some View {
+        NavigationStack {
+            if let profile {
+                PocketAccountView(connection: connection, profile: profile, appearance: $appearance,
+                                  records: progress.recent, favorites: favorites,
+                                  onReadHistory: openHistory, onReadDownload: { openReader($0, $1) })
+            } else {
+                demoAccount
+            }
+        }
+    }
+
+    private func restoreCatalog() async {
+        let scope = isDemo ? nil : connection.progressScope
+        progress.activate(scope)
+        favorites.activate(scope)
+        bookmarks.activate(scope)
+        guard let scope else { return }
+        async let offlineDownloads: Void = connection.downloads.activate(scope)
+        if let saved = await connection.media.catalog(in: scope), !Task.isCancelled,
+           scope == connection.progressScope, series.isEmpty, !didLoad {
+            series = saved.items
+            showingCachedCatalog = true
+        }
+        await offlineDownloads
+    }
+
+    private func reader(_ selection: ReadingSelection) -> some View {
+        let chapter = selection.chapter
+        let previous = adjacentChapter(to: chapter, offset: -1)
+        let next = adjacentChapter(to: chapter, offset: 1)
+        return PocketMangaReader(
+            mangaTitle: selection.manga.title, chapter: chapter, isDemo: isDemo,
+            loadPage: { number in
+                if isDemo { return .pageTile(number - 1) }
+                guard let pipeline = selection.pipeline else { throw KomgaConnectionError.pageUnavailable }
+                return try await pipeline.page(number)
+            },
+            onClose: closeReader,
+            onPageRead: { page, complete in
+                guard !isDemo, reading?.id == chapter.id, let scope = connection.progressScope else { return }
+                progress.record(page: page, completed: complete, manga: selection.manga, chapter: chapter, connection: connection)
+                PocketReadingStore().markReadingDay(in: scope)
+            },
+            syncStatus: isDemo ? nil : progress.syncStatus(bookID: chapter.id),
+            isRightToLeft: rightToLeft,
+            onPreviousChapter: previous.map { previous in { openReader(selection.manga, previous, chapters: readerChapters) } },
+            onNextChapter: next.map { next in { openReader(selection.manga, next, chapters: readerChapters) } },
+            isBookmarked: isDemo ? nil : { bookmarks.contains($0, in: chapter.id) },
+            onToggleBookmark: isDemo ? nil : { bookmarks.toggle($0, in: chapter.id) },
+            onPageVisible: { selection.pipeline?.didPresent($0) }
+        )
+        .id(chapter.id)
+        .task(id: chapter.id) {
+            if readerChapters.isEmpty { await findReaderChapters(for: selection) }
+        }
+        .modifier(conflictDialog(inReader: true))
     }
 
     private var demoAccount: some View {
@@ -206,15 +285,68 @@ struct PocketCollectionTabs: View {
     }
 
     private func detail(_ manga: PocketManga) -> some View {
-        PocketDetailRoute(manga: manga, connection: connection, progress: progress, isDemo: isDemo) { chapter in
-            openReader(manga, chapter)
+        PocketDetailRoute(manga: manga, connection: connection, progress: progress, favorites: favorites, isDemo: isDemo) { chapter, chapters in
+            openReader(manga, chapter, chapters: chapters)
         }
         .toolbar(.hidden, for: .tabBar)
     }
 
-    private func openReader(_ manga: PocketManga, _ chapter: PocketChapter) {
-        guard !chapter.isEPUB else { return }
-        reading = ReadingSelection(manga: manga, chapter: isDemo ? chapter : progress.chapterForReading(chapter))
+    private func openReader(_ manga: PocketManga, _ chapter: PocketChapter, chapters: [PocketChapter] = []) {
+        guard !chapter.isEPUB, chapter.pageCount > 0 else { return }
+        closeReader(resetSelection: false)
+        readerChapters = chapters
+        let scope = isDemo ? nil : connection.progressScope
+        let pipeline = scope.map { scope in
+            PocketPagePipeline(scope: scope, pageCount: chapter.pageCount) { number in
+                guard scope == connection.progressScope else { throw CancellationError() }
+                return try await connection.downloadPage(chapter, number: number)
+            }
+        }
+        reading = ReadingSelection(manga: manga, chapter: isDemo ? chapter : progress.chapterForReading(chapter), pipeline: pipeline)
+    }
+
+    private func closeReader() { closeReader(resetSelection: true) }
+
+    private func closeReader(resetSelection: Bool) {
+        if let reading {
+            reading.pipeline?.stop()
+            if !isDemo { progress.flush(bookID: reading.chapter.id, connection: connection) }
+        }
+        if resetSelection {
+            reading = nil
+            readerChapters = []
+        }
+    }
+
+    private func adjacentChapter(to chapter: PocketChapter, offset: Int) -> PocketChapter? {
+        let readable = readerChapters.filter { !$0.isEPUB && $0.pageCount > 0 }
+        guard let index = readable.firstIndex(where: { $0.id == chapter.id }), readable.indices.contains(index + offset) else {
+            return nil
+        }
+        return readable[index + offset]
+    }
+
+    private func findReaderChapters(for selection: ReadingSelection) async {
+        guard let scope = connection.progressScope else { return }
+        if let cached = await connection.media.chapters(for: selection.manga.id, in: scope),
+           !Task.isCancelled, reading?.id == selection.id {
+            readerChapters = cached
+        }
+        if let updated = try? await connection.chapters(of: selection.manga.id),
+           !Task.isCancelled, reading?.id == selection.id {
+            readerChapters = updated
+        }
+    }
+
+    private func openHistory(_ item: PocketReadingRecord) {
+        let manga = series.first(where: { $0.id == item.mangaID }) ?? PocketManga(
+            id: item.mangaID, title: item.mangaTitle, author: "", summary: "", libraryName: "",
+            cover: .coverReference(item.mangaID), featured: nil
+        )
+        let chapter = PocketChapter(id: item.id, title: item.chapterTitle, pageCount: item.pageCount,
+                                   currentPage: item.page, isRead: item.completed,
+                                   serverProgress: item.baseline, hasServerProgressSnapshot: item.baselineKnown)
+        openReader(manga, chapter)
     }
 
     private func reload() async {
@@ -228,6 +360,9 @@ struct PocketCollectionTabs: View {
         async let recents: Void = fetchRecents()
         async let sync: Void = progress.retryPending(connection: connection)
         _ = await (catalog, recents, sync)
+        if let added = try? await connection.recentSeries(.added), !Task.isCancelled { recentlyAdded = added }
+        if let updated = try? await connection.recentSeries(.updated), !Task.isCancelled { recentlyUpdated = updated }
+        if let topics = try? await connection.collections(), !Task.isCancelled { collections = topics }
     }
 
     private func fetchRecents() async {
@@ -244,7 +379,8 @@ struct PocketCollectionTabs: View {
         defer { isFetching = false }
         do {
             let startingPage = pendingCatalogPage ?? 0
-            var loaded = startingPage == 0 ? [] : series
+            let retainSnapshot = showingCachedCatalog || didLoad
+            var loaded = startingPage == 0 ? [] : pendingCatalogItems
             var ids = Set(loaded.map(\.id))
             var next: Int? = startingPage
             while let page = next {
@@ -252,11 +388,16 @@ struct PocketCollectionTabs: View {
                 let result = try await connection.catalogPage(page)
                 try Task.checkCancellation()
                 loaded.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
-                series = loaded
+                pendingCatalogItems = loaded
+                if !retainSnapshot { series = loaded }
                 next = result.nextPage
             }
             pendingCatalogPage = nil
+            pendingCatalogItems = []
+            series = loaded
+            showingCachedCatalog = false
             didLoad = true
+            if let scope = connection.progressScope { try? await connection.media.saveCatalog(loaded, in: scope) }
         } catch {
             if !Task.isCancelled {
                 let message = series.isEmpty ? "漫画库加载失败。" : "漫画库加载中断，已加载的作品仍可浏览。"
@@ -270,7 +411,7 @@ struct PocketCollectionTabs: View {
             progress: progress, connection: connection,
             canPresent: inReader ? reading?.id == progress.conflict?.id : reading == nil,
             onUseServer: {
-                if inReader { reading = nil }
+                if inReader { closeReader() }
                 Task { await fetchRecents() }
             }
         )
@@ -281,41 +422,125 @@ private struct PocketDetailRoute: View {
     let manga: PocketManga
     let connection: ConnectionModel
     let progress: PocketReadingModel
+    let favorites: PocketFavoritesModel
     let isDemo: Bool
-    let onRead: (PocketChapter) -> Void
+    let onRead: (PocketChapter, [PocketChapter]) -> Void
 
     @State private var chapters: [PocketChapter] = []
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var showsFavorites = false
+    @State private var removingDownload: PocketChapter?
 
     var body: some View {
-        PocketMangaDetail(
+        detailContent
+            .task(id: connection.libraries != nil) { await loadChapters() }
+            .refreshable { await loadChapters() }
+            .sheet(isPresented: $showsFavorites) { PocketFavoriteFoldersSheet(model: favorites, series: manga) }
+            .confirmationDialog("删除这份下载？", isPresented: removalPresented, presenting: removingDownload) { chapter in
+                Button("删除下载", role: .destructive) { Task { await connection.downloads.remove(chapter.id) } }
+            } message: { chapter in
+                Text(chapter.title)
+            }
+    }
+
+    private var detailContent: PocketMangaDetail {
+        let selectedChapters = isDemo ? demoChapters : availableChapters
+        let toggleFavorite: (() -> Void)?
+        let status: ((PocketChapter) -> String?)?
+        let actionTitle: ((PocketChapter) -> String?)?
+        let download: ((PocketChapter) -> Void)?
+        if isDemo {
+            toggleFavorite = nil
+            status = nil
+            actionTitle = nil
+            download = nil
+        } else {
+            toggleFavorite = { showsFavorites = true }
+            status = { chapter in downloadStatus(chapter) }
+            actionTitle = { chapter in downloadActionTitle(chapter) }
+            download = { chapter in performDownloadAction(chapter) }
+        }
+        return PocketMangaDetail(
             manga: isDemo ? manga : manga.featuring(manga.featured.map(progress.presenting)),
-            chapters: isDemo ? demoChapters : chapters.map(progress.presenting),
+            chapters: isDemo ? selectedChapters : selectedChapters.map(progress.presenting),
             isDemo: isDemo,
             isLoading: isLoading,
             errorMessage: errorMessage,
-            onRead: onRead
+            tags: manga.tags ?? [],
+            isFavorite: favorites.folders.contains { $0.seriesIDs.contains(manga.id) },
+            onToggleFavorite: toggleFavorite,
+            downloadStatus: status,
+            downloadActionTitle: actionTitle,
+            onDownloadAction: download,
+            onRead: { onRead($0, selectedChapters) }
         )
-        .task(id: manga.id) { await loadChapters() }
-        .refreshable { await loadChapters() }
+    }
+
+    private var removalPresented: Binding<Bool> {
+        Binding(
+            get: { removingDownload != nil }, set: { if !$0 { removingDownload = nil } }
+        )
     }
 
     private var demoChapters: [PocketChapter] {
         manga.id == PocketDemoCatalog.manga.first?.id ? PocketDemoCatalog.chapters : []
     }
 
+    private var availableChapters: [PocketChapter] {
+        guard chapters.isEmpty else { return chapters }
+        return connection.downloads.items.filter { $0.manga.id == manga.id && $0.isComplete }.map(\.chapter)
+    }
+
     private func loadChapters() async {
-        guard !isDemo, !isLoading else { return }
+        guard !isDemo, !isLoading, let scope = connection.progressScope else { return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
+        if chapters.isEmpty, let cached = await connection.media.chapters(for: manga.id, in: scope), !Task.isCancelled {
+            chapters = cached
+        }
+        guard !Task.isCancelled else { return }
+        guard connection.libraries != nil else {
+            if availableChapters.isEmpty { errorMessage = connection.connectionError }
+            return
+        }
         do {
             let loaded = try await connection.chapters(of: manga.id)
             try Task.checkCancellation()
             chapters = loaded
         } catch {
             if !Task.isCancelled { errorMessage = error.localizedDescription }
+        }
+    }
+
+    private func downloadStatus(_ chapter: PocketChapter) -> String? {
+        guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return nil }
+        switch connection.downloads.status(for: item) {
+        case .downloaded: return "已下载"
+        case .downloading: return "下载中 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .queued: return "等待下载"
+        case .paused: return "已暂停 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .failed(let message): return "下载失败。\(message)"
+        }
+    }
+
+    private func downloadActionTitle(_ chapter: PocketChapter) -> String? {
+        if connection.downloads.isDownloaded(chapter.id) { return "删除下载" }
+        if connection.downloads.isDownloading(chapter.id) { return "暂停下载" }
+        guard !chapter.isEPUB, chapter.pageCount > 0, connection.profile?.account.canStreamPages == true else { return nil }
+        return connection.downloads.items.contains { $0.id == chapter.id } ? "继续下载" : "下载章节"
+    }
+
+    private func performDownloadAction(_ chapter: PocketChapter) {
+        if connection.downloads.isDownloaded(chapter.id) {
+            removingDownload = chapter
+        } else if connection.downloads.isDownloading(chapter.id) {
+            connection.downloads.pause(chapter.id)
+        } else {
+            connection.downloads.download(manga, chapter: chapter) { chapter, number in
+                try await connection.downloadPage(chapter, number: number)
+            }
         }
     }
 }

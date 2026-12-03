@@ -34,6 +34,12 @@ if [ "${3:-skip-checks}" = reading-checks ]; then
         KomangaPocket/Features/Catalog/PocketManga.swift KomangaPocket/Features/Reader/PocketReadingModel.swift \
         tests/ReadingModelChecks.swift -o "$PWD/reading-model-checks"
     "$PWD/reading-model-checks"
+    /usr/bin/xcrun swiftc -swift-version 6 KomangaPocket/Persistence/PocketReadingStore.swift \
+        KomangaPocket/Persistence/PocketMediaStore.swift KomangaPocket/Features/Catalog/PocketManga.swift \
+        KomangaPocket/Networking/ConnectionModels.swift KomangaPocket/Networking/KomgaCatalogModels.swift \
+        KomangaPocket/Networking/KomgaClient.swift KomangaPocket/Networking/PocketImageRequests.swift \
+        KomangaPocket/Features/Reader/PocketPagePipeline.swift tests/MediaReadingChecks.swift -o "$PWD/media-reading-checks"
+    "$PWD/media-reading-checks"
 fi
 
 pgrep_status=0
@@ -50,6 +56,7 @@ build_status=0
     -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/Build" \
     CODE_SIGNING_ALLOWED=NO build >"$build_log" 2>&1 || build_status=$?
 if [ "$build_status" -ne 0 ]; then
+    /usr/bin/grep -E -A 2 '(^|: )error:|While emitting IR|While evaluating request IRGen' "$build_log" | /usr/bin/head -n 80 || true
     /usr/bin/tail -n 100 "$build_log"
     exit "$build_status"
 fi

@@ -23,6 +23,7 @@ struct KomangaPocketApp: App {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let profile = connection.profile {
                     PocketCollectionTabs(connection: connection, profile: profile, appearance: $appearance)
+                        .id(connection.progressScope)
                 } else {
                     OnboardingView(
                         initialAddress: connection.initialAddress,
@@ -48,6 +49,7 @@ struct KomangaPocketApp: App {
             .task(id: demoScreen == nil) {
                 if demoScreen == nil { await connection.restore() }
             }
+            .task { await connection.watchNetworkAvailability() }
         }
     }
 }

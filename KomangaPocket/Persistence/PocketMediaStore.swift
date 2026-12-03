@@ -1,0 +1,340 @@
+import CryptoKit
+import Foundation
+import ImageIO
+
+struct PocketCachedCatalog: Codable, Sendable {
+    let items: [PocketManga]
+    let updated: Date
+}
+
+struct PocketOfflineDownload: Codable, Identifiable, Sendable {
+    let manga: PocketManga
+    let chapter: PocketChapter
+    var pagesSaved: Int
+    var bytes: Int64
+    var isComplete: Bool
+    var updated: Date
+
+    var id: String { chapter.id }
+}
+
+actor PocketMediaStore {
+    static let shared = PocketMediaStore()
+
+    private struct CoverEntry {
+        let url: URL
+        let bytes: Int64
+        var lastUsed: Date
+    }
+
+    private struct PageInventory {
+        let contiguousPages: Int
+        let bytes: Int64
+    }
+
+    private let files = FileManager.default
+    private let maximumCoverBytes: Int64 = 96 * 1_024 * 1_024
+    private let maximumCoverFiles = 800
+    private let maximumCatalogBytes = 32 * 1_024 * 1_024
+    private var coverEntries: [URL: CoverEntry]?
+
+    func catalog(in scope: PocketProgressScope) -> PocketCachedCatalog? {
+        guard let directory = cacheDirectory(in: scope) else { return nil }
+        return read(PocketCachedCatalog.self, at: directory.appending(path: "catalog.json"))
+    }
+
+    func saveCatalog(_ items: [PocketManga], in scope: PocketProgressScope) throws {
+        guard let directory = cacheDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
+        let snapshot = PocketCachedCatalog(items: items, updated: .now)
+        let data = try JSONEncoder().encode(snapshot)
+        guard data.count <= maximumCatalogBytes else { return }
+        try write(data, at: directory.appending(path: "catalog.json"))
+    }
+
+    func chapters(for mangaID: String, in scope: PocketProgressScope) -> [PocketChapter]? {
+        guard let directory = cacheDirectory(in: scope) else { return nil }
+        return read([PocketChapter].self, at: chapterIndexURL(for: mangaID, in: directory))
+    }
+
+    func saveChapters(_ chapters: [PocketChapter], for mangaID: String, in scope: PocketProgressScope) throws {
+        guard let directory = cacheDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
+        try write(JSONEncoder().encode(chapters), at: chapterIndexURL(for: mangaID, in: directory))
+    }
+
+    func cover(for seriesID: String, in scope: PocketProgressScope, freshWithin maximumAge: TimeInterval? = nil) -> Data? {
+        guard let url = coverURL(for: seriesID, in: scope), let data = try? Data(contentsOf: url) else { return nil }
+        guard Self.isCompleteImage(data) else {
+            try? removeIfPresent(url)
+            coverEntries?.removeValue(forKey: url)
+            return nil
+        }
+        let values = try? url.resourceValues(forKeys: [.creationDateKey, .contentModificationDateKey])
+        if let maximumAge, let written = values?.creationDate,
+           Date.now.timeIntervalSince(written) > maximumAge { return nil }
+        if let used = values?.contentModificationDate, Date.now.timeIntervalSince(used) > 600 {
+            try? files.setAttributes([.modificationDate: Date.now], ofItemAtPath: url.path)
+            coverEntries?[url]?.lastUsed = .now
+        }
+        return data
+    }
+
+    func cacheCover(_ bytes: Data, for seriesID: String, in scope: PocketProgressScope) throws {
+        guard let url = coverURL(for: seriesID, in: scope) else { throw PocketMediaError.storageUnavailable }
+        guard bytes.count <= 4 * 1_024 * 1_024, Self.isCompleteImage(bytes) else { return }
+        var entries = coverEntries ?? indexCovers()
+        try write(bytes, at: url)
+        try? files.setAttributes([.creationDate: Date.now], ofItemAtPath: url.path)
+        entries[url] = CoverEntry(url: url, bytes: Int64(bytes.count), lastUsed: .now)
+        var total = entries.values.reduce(Int64(0)) { $0 + $1.bytes }
+        if total > maximumCoverBytes || entries.count > maximumCoverFiles {
+            for entry in entries.values.sorted(by: { $0.lastUsed < $1.lastUsed }) {
+                guard total > maximumCoverBytes || entries.count > maximumCoverFiles else { break }
+                do {
+                    try removeIfPresent(entry.url)
+                    entries.removeValue(forKey: entry.url)
+                    total -= entry.bytes
+                } catch {
+                    continue
+                }
+            }
+        }
+        coverEntries = entries
+    }
+
+    func cacheSize(in scope: PocketProgressScope) -> Int64 {
+        guard let directory = cacheDirectory(in: scope),
+              let contents = files.enumerator(at: directory,
+                                              includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                                              options: [.skipsHiddenFiles]) else { return 0 }
+        return contents.compactMap { $0 as? URL }.reduce(0) { $0 + fileBytes(at: $1) }
+    }
+
+    func clearCache(in scope: PocketProgressScope) throws {
+        guard let directory = cacheDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
+        try removeIfPresent(directory)
+        coverEntries = nil
+    }
+
+    func removeAccount(in scope: PocketProgressScope) throws {
+        try clearCache(in: scope)
+        guard let directory = downloadsDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
+        try removeIfPresent(directory)
+    }
+
+    func downloads(in scope: PocketProgressScope) -> [PocketOfflineDownload] {
+        guard let directory = downloadsDirectory(in: scope),
+              let children = try? files.contentsOfDirectory(at: directory,
+                                                           includingPropertiesForKeys: nil,
+                                                           options: [.skipsHiddenFiles]) else { return [] }
+        return children.compactMap { child in
+            guard let record = read(PocketOfflineDownload.self, at: manifestURL(in: child)),
+                  child.lastPathComponent == Self.key(for: record.id) else { return nil }
+            let checked = checkedRecord(record, in: child)
+            if checked.isComplete != record.isComplete || checked.pagesSaved != record.pagesSaved || checked.bytes != record.bytes {
+                try? writeRecord(checked, in: child)
+            }
+            return checked
+        }.sorted { $0.updated > $1.updated }
+    }
+
+    func prepareDownload(_ manga: PocketManga, chapter: PocketChapter,
+                         in scope: PocketProgressScope) throws -> PocketOfflineDownload {
+        try Task.checkCancellation()
+        guard !chapter.id.isEmpty, !chapter.isEPUB, (1...10_000).contains(chapter.pageCount) else {
+            throw PocketMediaError.unsupportedChapter
+        }
+        guard let directory = downloadDirectory(for: chapter.id, in: scope) else {
+            throw PocketMediaError.storageUnavailable
+        }
+        let old = read(PocketOfflineDownload.self, at: manifestURL(in: directory))
+        if let old, old.chapter.pageCount != chapter.pageCount {
+            // A changed page count must never reuse pages from the older copy.
+            try removeIfPresent(directory)
+        }
+        var entry = PocketOfflineDownload(manga: manga, chapter: chapter, pagesSaved: 0, bytes: 0,
+                                          isComplete: false, updated: .now)
+        if let old, old.chapter.pageCount == chapter.pageCount {
+            entry = checkedRecord(old, in: directory)
+            entry = PocketOfflineDownload(manga: manga, chapter: chapter, pagesSaved: entry.pagesSaved,
+                                          bytes: entry.bytes, isComplete: entry.isComplete, updated: .now)
+        }
+        try writeRecord(entry, in: directory)
+        if var root = applicationDownloadsRoot() {
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? root.setResourceValues(values)
+        }
+        return entry
+    }
+
+    func savePage(_ bytes: Data, number: Int, bookID: String, in scope: PocketProgressScope) throws -> PocketOfflineDownload {
+        try Task.checkCancellation()
+        guard let directory = downloadDirectory(for: bookID, in: scope),
+              var record = read(PocketOfflineDownload.self, at: manifestURL(in: directory)),
+              record.id == bookID, !record.isComplete,
+              number == record.pagesSaved + 1, number <= record.chapter.pageCount else {
+            throw PocketMediaError.incompleteDownload
+        }
+        guard Self.isCompleteImage(bytes) else { throw PocketMediaError.invalidPage }
+        let page = pageURL(number, in: directory)
+        let previousBytes = fileBytes(at: page)
+        try write(bytes, at: page)
+        record.pagesSaved = number
+        record.bytes += Int64(bytes.count) - previousBytes
+        record.updated = .now
+        if number == record.chapter.pageCount {
+            record = checkedRecord(record, in: directory)
+            guard record.isComplete else { throw PocketMediaError.incompleteDownload }
+        }
+        try writeRecord(record, in: directory)
+        return record
+    }
+
+    func downloadedPage(_ number: Int, bookID: String, in scope: PocketProgressScope) -> Data? {
+        guard number > 0, let directory = downloadDirectory(for: bookID, in: scope),
+              let record = read(PocketOfflineDownload.self, at: manifestURL(in: directory)),
+              record.id == bookID, record.isComplete, number <= record.chapter.pageCount else { return nil }
+        let url = pageURL(number, in: directory)
+        if let data = try? Data(contentsOf: url), Self.isCompleteImage(data) { return data }
+        try? removeIfPresent(url)
+        try? writeRecord(checkedRecord(record, in: directory), in: directory)
+        return nil
+    }
+
+    func removeDownload(_ bookID: String, in scope: PocketProgressScope) throws {
+        guard let directory = downloadDirectory(for: bookID, in: scope) else { throw PocketMediaError.storageUnavailable }
+        try removeIfPresent(directory)
+    }
+
+    private func checkedRecord(_ record: PocketOfflineDownload, in directory: URL) -> PocketOfflineDownload {
+        let inventory = inventory(in: directory, pageCount: record.chapter.pageCount)
+        var entry = record
+        entry.pagesSaved = inventory.contiguousPages
+        entry.bytes = inventory.bytes
+        entry.isComplete = entry.chapter.pageCount > 0 && entry.pagesSaved == entry.chapter.pageCount
+        return entry
+    }
+
+    private func inventory(in directory: URL, pageCount: Int) -> PageInventory {
+        let children = (try? files.contentsOfDirectory(at: directory,
+                                                       includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                                                       options: [.skipsHiddenFiles])) ?? []
+        var pages = Set<Int>()
+        var bytes: Int64 = 0
+        for child in children where child.pathExtension == "page" {
+            guard let number = Int(child.deletingPathExtension().lastPathComponent),
+                  number > 0, number <= pageCount, child.lastPathComponent == "\(number).page" else { continue }
+            let size = fileBytes(at: child)
+            guard size > 0 else { continue }
+            pages.insert(number)
+            bytes += size
+        }
+        var contiguous = 0
+        while pages.contains(contiguous + 1) { contiguous += 1 }
+        return PageInventory(contiguousPages: contiguous, bytes: bytes)
+    }
+
+    private func indexCovers() -> [URL: CoverEntry] {
+        guard let root = cacheRoot(),
+              let contents = files.enumerator(at: root,
+                                               includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                                               options: [.skipsHiddenFiles]) else { return [:] }
+        var entries: [URL: CoverEntry] = [:]
+        for case let url as URL in contents where url.pathExtension == "cover" {
+            guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentModificationDateKey]),
+                  values.isRegularFile == true, let size = values.fileSize else { continue }
+            entries[url] = CoverEntry(url: url, bytes: Int64(size), lastUsed: values.contentModificationDate ?? .distantPast)
+        }
+        return entries
+    }
+
+    private func cacheRoot() -> URL? {
+        files.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appending(path: "KomangaPocketMedia.v1", directoryHint: .isDirectory)
+    }
+
+    private func applicationDownloadsRoot() -> URL? {
+        files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appending(path: "KomangaPocketDownloads.v1", directoryHint: .isDirectory)
+    }
+
+    private func cacheDirectory(in scope: PocketProgressScope) -> URL? {
+        cacheRoot()?.appending(path: Self.key(for: scope), directoryHint: .isDirectory)
+    }
+
+    private func downloadsDirectory(in scope: PocketProgressScope) -> URL? {
+        applicationDownloadsRoot()?.appending(path: Self.key(for: scope), directoryHint: .isDirectory)
+    }
+
+    private func coverURL(for seriesID: String, in scope: PocketProgressScope) -> URL? {
+        cacheDirectory(in: scope)?.appending(path: "Covers", directoryHint: .isDirectory)
+            .appending(path: "\(Self.key(for: seriesID)).cover")
+    }
+
+    private func chapterIndexURL(for mangaID: String, in directory: URL) -> URL {
+        directory.appending(path: "Chapters", directoryHint: .isDirectory)
+            .appending(path: "\(Self.key(for: mangaID)).json")
+    }
+
+    private func downloadDirectory(for bookID: String, in scope: PocketProgressScope) -> URL? {
+        downloadsDirectory(in: scope)?.appending(path: Self.key(for: bookID), directoryHint: .isDirectory)
+    }
+
+    private func manifestURL(in directory: URL) -> URL { directory.appending(path: "manifest.json") }
+
+    private func pageURL(_ page: Int, in directory: URL) -> URL { directory.appending(path: "\(page).page") }
+
+    private static func key(for scope: PocketProgressScope) -> String {
+        "\(key(for: scope.server.absoluteString))-\(key(for: scope.accountID))"
+    }
+
+    private static func key(for value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func isCompleteImage(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) > 0 else { return false }
+        return CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+    }
+
+    private func read<T: Decodable>(_ type: T.Type, at url: URL) -> T? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func writeRecord(_ record: PocketOfflineDownload, in directory: URL) throws {
+        try write(JSONEncoder().encode(record), at: manifestURL(in: directory))
+    }
+
+    private func write(_ bytes: Data, at url: URL) throws {
+        try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try bytes.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func removeIfPresent(_ url: URL) throws {
+        if files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
+    }
+
+    private func fileBytes(at url: URL) -> Int64 {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+              values.isRegularFile == true else { return 0 }
+        return Int64(values.fileSize ?? 0)
+    }
+}
+
+enum PocketMediaError: LocalizedError {
+    case storageUnavailable
+    case unsupportedChapter
+    case invalidPage
+    case incompleteDownload
+
+    var errorDescription: String? {
+        switch self {
+        case .storageUnavailable: "无法访问本机存储。"
+        case .unsupportedChapter: "这一章没有可下载的漫画页。"
+        case .invalidPage: "服务器返回的页图不完整，请重试。"
+        case .incompleteDownload: "下载文件不完整，请重试。"
+        }
+    }
+}

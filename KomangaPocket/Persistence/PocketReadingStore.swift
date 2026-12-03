@@ -95,6 +95,29 @@ final class PocketReadingStore {
         write(stored, for: key)
     }
 
+    func markReadingDay(in scope: PocketProgressScope, now: Date = .now) {
+        guard let key = preferenceKey(for: scope) else { return }
+        let day = Calendar.current.dateComponents([.year, .month, .day], from: now)
+        let value = "\(day.year ?? 0)-\(day.month ?? 0)-\(day.day ?? 0)"
+        let activityKey = key + ".days"
+        var days = defaults.stringArray(forKey: activityKey) ?? []
+        if !days.contains(value) {
+            days.append(value)
+            defaults.set(days, forKey: activityKey)
+        }
+    }
+
+    func readingDays(in scope: PocketProgressScope) -> Int {
+        guard let key = preferenceKey(for: scope) else { return 0 }
+        return defaults.stringArray(forKey: key + ".days")?.count ?? 0
+    }
+
+    func clear(scope: PocketProgressScope) {
+        guard let key = preferenceKey(for: scope) else { return }
+        defaults.removeObject(forKey: key)
+        defaults.removeObject(forKey: key + ".days")
+    }
+
     private func preferenceKey(for scope: PocketProgressScope) -> String? {
         guard let address = URLComponents(url: scope.server, resolvingAgainstBaseURL: true),
               let host = address.host, !host.isEmpty, !scope.accountID.isEmpty,

@@ -39,6 +39,22 @@ struct KomgaReadSmoke {
         }
         print("Komga demo catalog second page: \(second.items.count) series")
 
+        let added = try await check("recently added series") {
+            try await client.recentSeries(.added, at: address, credentials: credentials, libraryNames: libraryNames)
+        }
+        let updated = try await check("recently updated series") {
+            try await client.recentSeries(.updated, at: address, credentials: credentials, libraryNames: libraryNames)
+        }
+        let collections = try await check("server collections") {
+            try await client.collections(at: address, credentials: credentials)
+        }
+        if let collection = collections.first {
+            _ = try await check("collection series") {
+                try await client.collectionSeries(collection.id, at: address, credentials: credentials, libraryNames: libraryNames)
+            }
+        }
+        print("Komga demo discovery: \(added.count) added, \(updated.count) updated, \(collections.count) collections.")
+
         for item in first.items + second.items {
             let chapters = try await check("chapter list") {
                 try await client.chapters(of: item.id, at: address, credentials: credentials)

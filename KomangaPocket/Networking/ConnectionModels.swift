@@ -16,6 +16,15 @@ struct ServerProfile: Codable, Equatable, Sendable {
     let account: KomgaAccount
 }
 
+struct SavedKomgaServer: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    var name: String
+    let profile: ServerProfile
+
+    var displayName: String { name.isEmpty ? profile.baseURL.host ?? profile.baseURL.absoluteString : name }
+    var scope: PocketProgressScope { PocketProgressScope(server: profile.baseURL, accountID: profile.account.id) }
+}
+
 struct KomgaAccount: Codable, Equatable, Sendable {
     let id: String
     let email: String

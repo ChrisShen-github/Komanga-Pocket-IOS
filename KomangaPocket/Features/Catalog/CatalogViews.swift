@@ -10,6 +10,10 @@ struct PocketCatalogHome: View {
     let onSearch: () -> Void
     let onOpen: (PocketManga) -> Void
     let onContinue: (PocketManga, PocketChapter) -> Void
+    var recentlyAdded: [PocketManga] = []
+    var recentlyUpdated: [PocketManga] = []
+    var collections: [PocketServerCollection] = []
+    var onOpenCollection: (PocketServerCollection) -> Void = { _ in }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -22,18 +26,21 @@ struct PocketCatalogHome: View {
                     PocketCatalogError(message: errorMessage, onRefresh: onRefresh)
                 }
 
-                if manga.isEmpty {
+                if manga.isEmpty && recentlyAdded.isEmpty && recentlyUpdated.isEmpty && collections.isEmpty {
                     PocketCatalogEmpty(isLoading: isLoading, hasError: errorMessage != nil, onRefresh: onRefresh)
                 } else {
-                    if let reading = manga.first(where: { $0.featured?.hasReadingPosition == true }),
-                       let chapter = reading.featured {
+                    let inProgress = manga.filter { $0.featured?.hasReadingPosition == true }
+                    if let reading = inProgress.first, let chapter = reading.featured {
                         continuation(reading, chapter: chapter)
-                        let otherReading = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition == true }
-                        coverRow("正在阅读", items: otherReading)
-                        let otherWorks = manga.filter { $0.id != reading.id && $0.featured?.hasReadingPosition != true }
-                        coverRow("漫画库", items: otherWorks, opensLibrary: true)
-                    } else {
-                        coverRow("漫画库", items: manga, opensLibrary: true)
+                        coverRow("正在阅读", items: Array(inProgress.dropFirst()))
+                    }
+
+                    coverRow("最近入库", items: recentlyAdded)
+                    collectionRow
+                    coverRow("最近更新", items: recentlyUpdated)
+
+                    if recentlyAdded.isEmpty && recentlyUpdated.isEmpty {
+                        coverRow("漫画库", items: manga.filter { $0.featured?.hasReadingPosition != true }, opensLibrary: true)
                     }
                 }
             }
@@ -45,6 +52,38 @@ struct PocketCatalogHome: View {
         }
         .background(PocketTheme.canvas.ignoresSafeArea())
         .refreshable { await onRefresh() }
+    }
+
+    @ViewBuilder
+    private var collectionRow: some View {
+        if !collections.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                PocketCatalogSectionTitle("收藏专题")
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 12) {
+                        ForEach(collections) { collection in
+                            Button { onOpenCollection(collection) } label: {
+                                VStack(alignment: .leading, spacing: 9) {
+                                    Image(systemName: "square.stack")
+                                        .foregroundStyle(PocketTheme.accent)
+                                        .accessibilityHidden(true)
+                                    Text(collection.name)
+                                        .font(.headline)
+                                        .foregroundStyle(PocketTheme.ink)
+                                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                                }
+                                .padding(14)
+                                .frame(width: dynamicTypeSize.isAccessibilitySize ? 218 : 156, alignment: .leading)
+                                .background(PocketTheme.paper, in: .rect(cornerRadius: 10))
+                                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(PocketTheme.separator) }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+            }
+        }
     }
 
     private var masthead: some View {
@@ -186,6 +225,62 @@ struct PocketCatalogHome: View {
     }
 }
 
+struct PocketServerCollectionView: View {
+    let collection: PocketServerCollection
+    let load: @MainActor () async throws -> [PocketManga]
+    let onOpen: (PocketManga) -> Void
+
+    @State private var manga: [PocketManga] = []
+    @State private var isLoading = false
+    @State private var didLoad = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if let errorMessage {
+                    PocketCatalogError(message: errorMessage, onRefresh: reload)
+                }
+                if manga.isEmpty && (isLoading || !didLoad) && errorMessage == nil {
+                    ProgressView("正在加载专题")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 32)
+                } else if manga.isEmpty && errorMessage == nil {
+                    ContentUnavailableView("专题暂无漫画", systemImage: "square.stack")
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 240), spacing: 12)], spacing: 18) {
+                    ForEach(manga) { item in
+                        PocketCatalogTile(manga: item, showsAuthor: true) { onOpen(item) }
+                    }
+                }
+            }
+            .frame(maxWidth: 900, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+        .background(PocketTheme.canvas.ignoresSafeArea())
+        .navigationTitle(collection.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await reload() }
+        .task(id: collection.id) { await reload() }
+    }
+
+    private func reload() async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            let result = try await load()
+            try Task.checkCancellation()
+            manga = result
+            didLoad = true
+        } catch {
+            if !Task.isCancelled { errorMessage = error.localizedDescription }
+        }
+    }
+}
+
 struct PocketCatalogLibrary: View {
     private enum CatalogOrder: String, CaseIterable {
         case shelf
@@ -232,13 +327,16 @@ struct PocketCatalogLibrary: View {
     let errorMessage: String?
     let onRefresh: @MainActor () async -> Void
     let onOpen: (PocketManga) -> Void
+    var favoriteFolders: [PocketFavoriteFolder] = []
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var selectedLibrary: String?
     @State private var selectedAuthor: String?
-    @State private var onlyInProgress = false
+    @State private var selectedTag: String?
+    @State private var selectedReadingStatus: PocketMangaReadingStatus?
+    @State private var selectedFolder: UUID?
     @State private var order = CatalogOrder.shelf
     @State private var layout = CatalogLayout.standard
 
@@ -299,6 +397,9 @@ struct PocketCatalogLibrary: View {
         .background(PocketTheme.canvas.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await onRefresh() }
+        .onChange(of: favoriteFolders.map(\.id)) { _, ids in
+            if let selectedFolder, !ids.contains(selectedFolder) { self.selectedFolder = nil }
+        }
     }
 
     private var heading: some View {
@@ -320,7 +421,7 @@ struct PocketCatalogLibrary: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(PocketTheme.secondaryInk)
                 .accessibilityHidden(true)
-            TextField("搜索漫画标题或作者", text: $query)
+            TextField("搜索标题、作者或标签", text: $query)
                 .textFieldStyle(.plain)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -374,13 +475,32 @@ struct PocketCatalogLibrary: View {
                         }
                     }
                 }
-                Toggle("有在读章节", isOn: $onlyInProgress)
-                if activeFilterCount > 0 {
-                    Button("清除筛选") {
-                        selectedLibrary = nil
-                        selectedAuthor = nil
-                        onlyInProgress = false
+                if !tags.isEmpty {
+                    Menu("标签") {
+                        Picker("标签", selection: $selectedTag) {
+                            Text("全部标签").tag(nil as String?)
+                            ForEach(tags, id: \.self) { tag in Text(tag).tag(Optional(tag)) }
+                        }
                     }
+                }
+                Menu("阅读状态") {
+                    Picker("阅读状态", selection: $selectedReadingStatus) {
+                        Text("全部状态").tag(nil as PocketMangaReadingStatus?)
+                        ForEach(PocketMangaReadingStatus.allCases, id: \.self) { status in
+                            Text(status.label).tag(Optional(status))
+                        }
+                    }
+                }
+                if !favoriteFolders.isEmpty {
+                    Menu("收藏夹") {
+                        Picker("收藏夹", selection: $selectedFolder) {
+                            Text("不限收藏夹").tag(nil as UUID?)
+                            ForEach(favoriteFolders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                        }
+                    }
+                }
+                if activeFilterCount > 0 {
+                    Button("清除筛选", action: clearSelection)
                 }
             } label: {
                 PocketCatalogToolLabel(
@@ -439,10 +559,10 @@ struct PocketCatalogLibrary: View {
                                     .font(.subheadline)
                                     .foregroundStyle(PocketTheme.secondaryInk)
                             }
-                            if item.featured?.hasReadingPosition == true {
-                                Text("阅读中")
+                            if let status = item.currentReadingStatus, status != .unread {
+                                Text(status.label)
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(PocketTheme.accent)
+                                    .foregroundStyle(status == .inProgress ? PocketTheme.accent : PocketTheme.secondaryInk)
                             }
                         }
                         Spacer(minLength: 4)
@@ -467,23 +587,33 @@ struct PocketCatalogLibrary: View {
     }
 
     private var authors: [String] {
-        Set(manga.map(\.author).filter { !$0.isEmpty }).sorted {
+        Set(manga.flatMap(\.authorsForBrowsing)).sorted {
             $0.localizedStandardCompare($1) == .orderedAscending
         }
     }
 
+    private var tags: [String] {
+        Set(manga.flatMap { $0.tags ?? [] }).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
     private var activeFilterCount: Int {
-        (selectedLibrary == nil ? 0 : 1) + (selectedAuthor == nil ? 0 : 1) + (onlyInProgress ? 1 : 0)
+        let applied = [selectedLibrary != nil, selectedAuthor != nil, selectedTag != nil, selectedReadingStatus != nil, selectedFolder != nil]
+        return applied.filter { $0 }.count
     }
 
     private var matchingManga: [PocketManga] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let favoriteIDs = favoriteFolders.first { $0.id == selectedFolder }?.seriesIDs
         let matches = manga.filter { item in
-            (selectedLibrary == nil || item.libraryName == selectedLibrary)
-                && (selectedAuthor == nil || item.author == selectedAuthor)
-                && (!onlyInProgress || item.featured?.hasReadingPosition == true)
-                && (trimmedQuery.isEmpty || item.title.localizedStandardContains(trimmedQuery)
-                    || item.author.localizedStandardContains(trimmedQuery))
+            guard selectedLibrary == nil || item.libraryName == selectedLibrary,
+                  selectedAuthor.map({ item.authorsForBrowsing.contains($0) }) != false,
+                  selectedTag.map({ item.tags?.contains($0) == true }) != false,
+                  selectedReadingStatus == nil || item.currentReadingStatus == selectedReadingStatus,
+                  favoriteIDs?.contains(item.id) != false else { return false }
+
+            return trimmedQuery.isEmpty || item.title.localizedStandardContains(trimmedQuery)
+                || item.authorsForBrowsing.contains { $0.localizedStandardContains(trimmedQuery) }
+                || item.tags?.contains { $0.localizedStandardContains(trimmedQuery) } == true
         }
 
         switch order {
@@ -507,14 +637,26 @@ struct PocketCatalogLibrary: View {
 
     private func clearFilters() {
         query = ""
+        clearSelection()
+    }
+
+    private func clearSelection() {
         selectedLibrary = nil
         selectedAuthor = nil
-        onlyInProgress = false
+        selectedTag = nil
+        selectedReadingStatus = nil
+        selectedFolder = nil
     }
 }
 
-private extension PocketChapter {
-    var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
+private extension PocketMangaReadingStatus {
+    var label: LocalizedStringKey {
+        switch self {
+        case .unread: "未读"
+        case .inProgress: "阅读中"
+        case .read: "已读完"
+        }
+    }
 }
 
 private struct PocketCatalogTile: View {
@@ -530,14 +672,14 @@ private struct PocketCatalogTile: View {
                 PocketCatalogCover(artwork: manga.cover)
                     .accessibilityHidden(true)
                     .overlay(alignment: .bottomTrailing) {
-                        if showsAuthor && manga.featured?.hasReadingPosition == true {
-                            Image(systemName: "bookmark.fill")
+                        if showsAuthor, let status = manga.currentReadingStatus, status != .unread {
+                            Image(systemName: status == .inProgress ? "bookmark.fill" : "checkmark")
                                 .font(.caption.weight(.semibold))
-                                .foregroundStyle(PocketTheme.accent)
+                                .foregroundStyle(status == .inProgress ? PocketTheme.accent : PocketTheme.secondaryInk)
                                 .padding(6)
                                 .background(PocketTheme.paper, in: RoundedRectangle(cornerRadius: 5))
                                 .padding(5)
-                                .accessibilityLabel("阅读中")
+                                .accessibilityLabel(Text(status.label))
                         }
                     }
                 Text(manga.title)

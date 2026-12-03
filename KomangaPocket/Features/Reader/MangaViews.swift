@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 struct PocketMangaDetail: View {
     let manga: PocketManga
@@ -7,9 +6,43 @@ struct PocketMangaDetail: View {
     let isDemo: Bool
     let isLoading: Bool
     let errorMessage: String?
+    let tags: [String]
+    let isFavorite: Bool
+    let onToggleFavorite: (() -> Void)?
+    let downloadStatus: ((PocketChapter) -> String?)?
+    let downloadActionTitle: ((PocketChapter) -> String?)?
+    let onDownloadAction: ((PocketChapter) -> Void)?
     let onRead: (PocketChapter) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(
+        manga: PocketManga,
+        chapters: [PocketChapter],
+        isDemo: Bool,
+        isLoading: Bool,
+        errorMessage: String?,
+        tags: [String] = [],
+        isFavorite: Bool = false,
+        onToggleFavorite: (() -> Void)? = nil,
+        downloadStatus: ((PocketChapter) -> String?)? = nil,
+        downloadActionTitle: ((PocketChapter) -> String?)? = nil,
+        onDownloadAction: ((PocketChapter) -> Void)? = nil,
+        onRead: @escaping (PocketChapter) -> Void
+    ) {
+        self.manga = manga
+        self.chapters = chapters
+        self.isDemo = isDemo
+        self.isLoading = isLoading
+        self.errorMessage = errorMessage
+        self.tags = tags
+        self.isFavorite = isFavorite
+        self.onToggleFavorite = onToggleFavorite
+        self.downloadStatus = downloadStatus
+        self.downloadActionTitle = downloadActionTitle
+        self.onDownloadAction = onDownloadAction
+        self.onRead = onRead
+    }
 
     private var nextChapter: PocketChapter? {
         if let featured = manga.featured,
@@ -36,6 +69,10 @@ struct PocketMangaDetail: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                if !tags.isEmpty {
+                    tagList
+                }
+
                 chapterList
             }
             .frame(maxWidth: 660)
@@ -47,6 +84,17 @@ struct PocketMangaDetail: View {
         .background(PocketTheme.canvas.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbar {
+            if let onToggleFavorite {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(action: onToggleFavorite) {
+                        Label(isFavorite ? "取消收藏" : "收藏漫画", systemImage: isFavorite ? "heart.fill" : "heart")
+                    }
+                    .tint(PocketTheme.accent)
+                    .accessibilityIdentifier("manga-detail-favorite")
+                }
+            }
+        }
     }
 
     private var overview: some View {
@@ -102,12 +150,35 @@ struct PocketMangaDetail: View {
         .accessibilityIdentifier("manga-detail-read")
     }
 
+    private var tagList: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                ForEach(Array(Set(tags)).sorted(), id: \.self) { tag in
+                    Text(tag)
+                        .font(.subheadline)
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(PocketTheme.subtle, in: Capsule())
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityLabel("漫画标签")
+    }
+
     private var chapterList: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("章节")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(PocketTheme.ink)
                 .accessibilityAddTraits(.isHeader)
+
+            if !chapters.isEmpty {
+                Text("已读 \(chapters.filter(\.isRead).count) / \(chapters.count) 章")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(PocketTheme.secondaryInk)
+            }
 
             if isLoading && chapters.isEmpty {
                 ProgressView("正在加载章节")
@@ -145,36 +216,62 @@ struct PocketMangaDetail: View {
     }
 
     private func chapterRow(_ chapter: PocketChapter) -> some View {
-        Button {
-            onRead(chapter)
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(chapter.title)
-                        .font(.headline)
-                        .foregroundStyle(PocketTheme.ink)
+        HStack(spacing: 0) {
+            Button {
+                onRead(chapter)
+            } label: {
+                chapterSummary(chapter)
+            }
+            .buttonStyle(.plain)
+            .disabled(chapter.isEPUB)
 
-                    Text(chapterStatus(chapter))
-                        .font(.footnote)
-                        .foregroundStyle(PocketTheme.secondaryInk)
+            if let title = downloadActionTitle?(chapter), let onDownloadAction {
+                Menu {
+                    Button(title, systemImage: "arrow.down.circle") { onDownloadAction(chapter) }
+                } label: {
+                    Label("章节下载操作", systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(PocketTheme.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityIdentifier("manga-detail-download-\(chapter.id)")
+                .padding(.trailing, 6)
+            }
+        }
+    }
 
-                Spacer(minLength: 0)
+    private func chapterSummary(_ chapter: PocketChapter) -> some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(chapter.title)
+                    .font(.headline)
+                    .foregroundStyle(PocketTheme.ink)
 
-                if !chapter.isEPUB {
-                    Image(systemName: chapter.isRead ? "checkmark.circle.fill" : "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(chapter.isRead ? PocketTheme.accent : PocketTheme.quietInk)
-                        .accessibilityHidden(true)
+                Text(chapterStatus(chapter))
+                    .font(.footnote)
+                    .foregroundStyle(PocketTheme.secondaryInk)
+
+                if let status = downloadStatus?(chapter) {
+                    Text(status)
+                        .font(.footnote)
+                        .foregroundStyle(PocketTheme.accent)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-            .contentShape(Rectangle())
+
+            Spacer(minLength: 0)
+
+            if !chapter.isEPUB {
+                Image(systemName: chapter.isRead ? "checkmark.circle.fill" : "chevron.right")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(chapter.isRead ? PocketTheme.accent : PocketTheme.quietInk)
+                    .accessibilityHidden(true)
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(chapter.isEPUB)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     private func chapterStatus(_ chapter: PocketChapter) -> String {
@@ -191,468 +288,5 @@ struct PocketMangaDetail: View {
             return "\(chapter.pageCount) 页"
         }
         return "未读"
-    }
-}
-
-struct PocketMangaReader: View {
-    let mangaTitle: String
-    let chapter: PocketChapter
-    let isDemo: Bool
-    let loadPage: @MainActor (Int) async throws -> PocketArtwork
-    let onClose: () -> Void
-    let onPageRead: @MainActor (Int, Bool) -> Void
-    let syncStatus: String?
-    let isRightToLeft: Bool
-
-    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
-    @State private var pageNumber: Int
-    @State private var requestRevision = 0
-    @State private var pageState: PageState = .loading
-    @State private var controlsRequested = false
-    @State private var latestVisiblePage: PageRequest?
-    @State private var lastReportedPage: PageRequest?
-    @State private var markedComplete = false
-    @State private var isClosing = false
-
-    private struct PageRequest: Hashable {
-        let number: Int
-        let revision: Int
-    }
-
-    private enum PageState {
-        case loading
-        case ready(PageRequest, UIImage)
-        case failed(PageRequest)
-    }
-
-    init(
-        mangaTitle: String,
-        chapter: PocketChapter,
-        isDemo: Bool,
-        loadPage: @escaping @MainActor (Int) async throws -> PocketArtwork,
-        onClose: @escaping () -> Void,
-        onPageRead: @escaping @MainActor (Int, Bool) -> Void = { _, _ in },
-        syncStatus: String? = nil,
-        isRightToLeft: Bool = true
-    ) {
-        self.mangaTitle = mangaTitle
-        self.chapter = chapter
-        self.isDemo = isDemo
-        self.loadPage = loadPage
-        self.onClose = onClose
-        self.onPageRead = onPageRead
-        self.syncStatus = syncStatus
-        self.isRightToLeft = isRightToLeft
-        _pageNumber = State(initialValue: max(1, min(chapter.currentPage ?? 1, chapter.pageCount)))
-    }
-
-    private var request: PageRequest {
-        PageRequest(number: pageNumber, revision: requestRevision)
-    }
-
-    private var loadFailed: Bool {
-        if case .failed(let failedRequest) = pageState {
-            return failedRequest == request
-        }
-        return false
-    }
-
-    private var controlsVisible: Bool {
-        controlsRequested || voiceOverEnabled || loadFailed || chapter.pageCount < 1
-    }
-
-    private var canMarkComplete: Bool {
-        !chapter.isRead && !markedComplete && chapter.pageCount > 0
-            && pageNumber == chapter.pageCount && latestVisiblePage == request
-    }
-
-    private var leftOffset: Int { isRightToLeft ? 1 : -1 }
-
-    var body: some View {
-        let currentRequest = request
-
-        ZStack {
-            PocketTheme.readerBackground.ignoresSafeArea()
-
-            pageContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if controlsVisible {
-                VStack(spacing: 0) {
-                    readerHeader
-                    Spacer(minLength: 0)
-                    if chapter.pageCount > 0 {
-                        pagingControls
-                    }
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
-        .statusBarHidden(!controlsVisible)
-        .persistentSystemOverlays(controlsVisible ? .visible : .hidden)
-        .task(id: currentRequest) {
-            await fetchPage(currentRequest)
-        }
-        .accessibilityAction(.escape, closeReader)
-    }
-
-    @ViewBuilder
-    private var pageContent: some View {
-        if chapter.pageCount < 1 {
-            Text("此章节暂无可读页面")
-                .foregroundStyle(PocketTheme.readerInk)
-        } else if loadFailed {
-            VStack(spacing: 13) {
-                Text("这一页加载失败")
-                    .font(.headline)
-                Button("重试") {
-                    requestRevision += 1
-                }
-                .buttonStyle(.bordered)
-                .tint(PocketTheme.readerInk)
-                .controlSize(.large)
-            }
-            .foregroundStyle(PocketTheme.readerInk)
-            .multilineTextAlignment(.center)
-            .padding(24)
-        } else if case .ready(let loadedRequest, let image) = pageState, loadedRequest == request {
-            PocketZoomablePage(image: image, onTap: handlePageTap, onSwipe: handlePageSwipe)
-                .accessibilityElement()
-                .accessibilityAddTraits(.isImage)
-                .accessibilityLabel("第 \(pageNumber) 页漫画")
-                .accessibilityIdentifier("manga-reader-page")
-                .onAppear { pageDidAppear(loadedRequest) }
-                .task(id: loadedRequest) {
-                    do {
-                        try await Task.sleep(for: .milliseconds(350))
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled, !isClosing, request == loadedRequest else { return }
-                    reportVisiblePage(loadedRequest)
-                }
-                .id(loadedRequest)
-        } else {
-            ProgressView()
-                .tint(PocketTheme.readerInk)
-                .accessibilityLabel("正在加载第 \(pageNumber) 页")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture { controlsRequested.toggle() }
-        }
-    }
-
-    private func handlePageTap(_ region: PocketPageTapRegion) {
-        switch region {
-        case .left: movePage(by: leftOffset)
-        case .center: controlsRequested.toggle()
-        case .right: movePage(by: -leftOffset)
-        }
-    }
-
-    private func handlePageSwipe(_ movesRight: Bool) {
-        movePage(by: movesRight == isRightToLeft ? 1 : -1)
-    }
-
-    private var readerHeader: some View {
-        HStack(alignment: .center, spacing: 12) {
-            readerButton("关闭阅读器", symbol: "chevron.down", action: closeReader)
-                .accessibilityIdentifier("manga-reader-close")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(mangaTitle)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(chapter.title)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                if let syncStatus, !syncStatus.isEmpty {
-                    Text(syncStatus)
-                        .font(.caption)
-                        .foregroundStyle(PocketTheme.readerInk.opacity(0.8))
-                }
-            }
-
-            Spacer(minLength: 0)
-
-            if isDemo {
-                Text("演示")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(PocketTheme.readerInk.opacity(0.8))
-            }
-        }
-        .foregroundStyle(PocketTheme.readerInk)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(PocketTheme.readerBackground.opacity(0.94))
-    }
-
-    private var pagingControls: some View {
-        VStack(spacing: 0) {
-            if canMarkComplete {
-                Button(action: markComplete) {
-                    Label("标为已读", systemImage: "checkmark.circle")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("manga-reader-complete")
-            }
-
-            HStack(spacing: 12) {
-                pagingButton(offset: leftOffset, symbol: "chevron.left")
-
-                Spacer(minLength: 0)
-
-                Text("\(pageNumber) / \(chapter.pageCount)")
-                    .font(.callout.monospacedDigit().weight(.semibold))
-                    .accessibilityLabel("第 \(pageNumber) 页，共 \(chapter.pageCount) 页")
-
-                Spacer(minLength: 0)
-
-                pagingButton(offset: -leftOffset, symbol: "chevron.right")
-            }
-            .environment(\.layoutDirection, .leftToRight)
-        }
-        .foregroundStyle(PocketTheme.readerInk)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .background(PocketTheme.readerBackground.opacity(0.94))
-    }
-
-    private func pagingButton(offset: Int, symbol: String) -> some View {
-        let canMove = canMovePage(by: offset)
-        return readerButton(offset < 0 ? "上一页" : "下一页", symbol: symbol) { movePage(by: offset) }
-            .disabled(!canMove)
-            .opacity(canMove ? 1 : 0.35)
-    }
-
-    private func readerButton(_ label: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-    }
-
-    private func canMovePage(by offset: Int) -> Bool {
-        (1...max(1, chapter.pageCount)).contains(pageNumber + offset)
-    }
-
-    private func movePage(by offset: Int) {
-        guard !isClosing, canMovePage(by: offset) else { return }
-        requestRevision += 1
-        pageNumber += offset
-    }
-
-    private func pageDidAppear(_ loadedRequest: PageRequest) {
-        guard !isClosing, request == loadedRequest else { return }
-        latestVisiblePage = loadedRequest
-        if canMarkComplete { controlsRequested = true }
-    }
-
-    private func reportVisiblePage(_ displayed: PageRequest) {
-        guard latestVisiblePage == displayed, lastReportedPage != displayed else { return }
-        lastReportedPage = displayed
-        onPageRead(displayed.number, false)
-    }
-
-    private func markComplete() {
-        guard !isClosing, canMarkComplete else { return }
-        markedComplete = true
-        lastReportedPage = request
-        onPageRead(pageNumber, true)
-    }
-
-    private func closeReader() {
-        guard !isClosing else { return }
-        isClosing = true
-        if let latestVisiblePage { reportVisiblePage(latestVisiblePage) }
-        onClose()
-    }
-
-    private func fetchPage(_ requested: PageRequest) async {
-        guard chapter.pageCount > 0, !isClosing, !Task.isCancelled, request == requested else { return }
-        pageState = .loading
-
-        do {
-            let artwork = try await loadPage(requested.number)
-            guard !isClosing, !Task.isCancelled, request == requested else { return }
-            let image = PocketArtworkView(artwork: artwork).bitmap
-            let decodedImage = await image?.byPreparingForDisplay()
-            guard !isClosing, !Task.isCancelled, request == requested else { return }
-            if let decodedImage {
-                pageState = .ready(requested, decodedImage)
-            } else {
-                pageState = .failed(requested)
-            }
-        } catch {
-            guard !isClosing, !Task.isCancelled, request == requested else { return }
-            pageState = .failed(requested)
-        }
-    }
-}
-
-private enum PocketPageTapRegion {
-    case left
-    case center
-    case right
-}
-
-private struct PocketZoomablePage: UIViewRepresentable {
-    let image: UIImage
-    let onTap: (PocketPageTapRegion) -> Void
-    let onSwipe: (Bool) -> Void
-
-    func makeUIView(context: Context) -> PocketPageScrollView {
-        PocketPageScrollView(frame: .zero)
-    }
-
-    func updateUIView(_ scrollView: PocketPageScrollView, context: Context) {
-        scrollView.onPageTap = onTap
-        scrollView.onPageSwipe = onSwipe
-        scrollView.show(image)
-    }
-}
-
-private final class PocketPageScrollView: UIScrollView, UIScrollViewDelegate {
-    var onPageTap: ((PocketPageTapRegion) -> Void)?
-    var onPageSwipe: ((Bool) -> Void)?
-
-    private let pageImage = UIImageView()
-    private let pageTap = UITapGestureRecognizer()
-    private let pageSwipe = UIPanGestureRecognizer()
-    private var fittedViewport = CGSize.zero
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        delegate = self
-        minimumZoomScale = 1
-        maximumZoomScale = 5
-        alwaysBounceHorizontal = false
-        alwaysBounceVertical = false
-        showsHorizontalScrollIndicator = false
-        showsVerticalScrollIndicator = false
-        contentInsetAdjustmentBehavior = .never
-
-        pageImage.contentMode = .scaleAspectFit
-        addSubview(pageImage)
-
-        pageTap.addTarget(self, action: #selector(tappedPage(_:)))
-        addGestureRecognizer(pageTap)
-
-        pageSwipe.minimumNumberOfTouches = 1
-        pageSwipe.maximumNumberOfTouches = 1
-        pageSwipe.addTarget(self, action: #selector(swipedPage(_:)))
-        addGestureRecognizer(pageSwipe)
-        panGestureRecognizer.require(toFail: pageSwipe)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { return nil }
-
-    func show(_ image: UIImage) {
-        guard pageImage.image !== image else { return }
-        pageImage.image = image
-        fittedViewport = .zero
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-
-        let viewport = bounds.size
-        guard viewport != fittedViewport, viewport.width > 0, viewport.height > 0,
-              let image = pageImage.image, image.size.width > 0, image.size.height > 0 else { return }
-
-        let previousScale = fittedViewport == .zero ? minimumZoomScale : zoomScale
-        let previousCenter: CGPoint
-        if previousScale > minimumZoomScale, pageImage.frame.width > 0, pageImage.frame.height > 0 {
-            previousCenter = CGPoint(
-                x: (contentOffset.x + fittedViewport.width / 2) / pageImage.frame.width,
-                y: (contentOffset.y + fittedViewport.height / 2) / pageImage.frame.height
-            )
-        } else {
-            previousCenter = CGPoint(x: 0.5, y: 0.5)
-        }
-
-        fittedViewport = viewport
-        setZoomScale(minimumZoomScale, animated: false)
-        let fit = min(viewport.width / image.size.width, viewport.height / image.size.height)
-        pageImage.frame = CGRect(x: 0, y: 0, width: image.size.width * fit, height: image.size.height * fit)
-        contentSize = pageImage.frame.size
-        setZoomScale(previousScale, animated: false)
-        centerPage()
-
-        let resized = pageImage.frame.size
-        let x = previousCenter.x * resized.width - viewport.width / 2
-        let y = previousCenter.y * resized.height - viewport.height / 2
-        contentOffset = CGPoint(
-            x: max(-contentInset.left, min(x, resized.width - viewport.width + contentInset.right)),
-            y: max(-contentInset.top, min(y, resized.height - viewport.height + contentInset.bottom))
-        )
-    }
-
-    func viewForZooming(in scrollView: UIScrollView) -> UIView? { pageImage }
-
-    func scrollViewDidZoom(_ scrollView: UIScrollView) {
-        centerPage()
-    }
-
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) {
-        pageSwipe.isEnabled = false
-        pageTap.isEnabled = false
-    }
-
-    func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-        pageSwipe.isEnabled = true
-        pageTap.isEnabled = true
-    }
-
-    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        guard gestureRecognizer === pageSwipe else {
-            return super.gestureRecognizerShouldBegin(gestureRecognizer)
-        }
-        let velocity = pageSwipe.velocity(in: self)
-        return allowsPaging && abs(velocity.x) > abs(velocity.y)
-    }
-
-    private var allowsPaging: Bool {
-        !isZooming && zoomScale <= minimumZoomScale + 0.01
-    }
-
-    private func centerPage() {
-        let horizontal = max(0, (bounds.width - pageImage.frame.width) / 2)
-        let vertical = max(0, (bounds.height - pageImage.frame.height) / 2)
-        let padding = UIEdgeInsets(top: vertical, left: horizontal, bottom: vertical, right: horizontal)
-        if contentInset != padding { contentInset = padding }
-    }
-
-    @objc private func tappedPage(_ tap: UITapGestureRecognizer) {
-        guard tap.state == .ended, !isZooming, bounds.width > 0 else { return }
-        guard allowsPaging else {
-            onPageTap?(.center)
-            return
-        }
-
-        let relativeX = (tap.location(in: self).x - bounds.minX) / bounds.width
-        if relativeX <= 0.24 {
-            onPageTap?(.left)
-        } else if relativeX >= 0.76 {
-            onPageTap?(.right)
-        } else {
-            onPageTap?(.center)
-        }
-    }
-
-    @objc private func swipedPage(_ swipe: UIPanGestureRecognizer) {
-        guard swipe.state == .ended, allowsPaging else { return }
-        let shift = swipe.translation(in: self)
-        guard abs(shift.x) > 40, abs(shift.x) > abs(shift.y) else { return }
-        onPageSwipe?(shift.x > 0)
     }
 }

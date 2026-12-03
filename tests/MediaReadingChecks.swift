@@ -1,0 +1,78 @@
+import Foundation
+
+@main
+struct MediaReadingChecks {
+    @MainActor
+    static func main() async throws {
+        let scope = PocketProgressScope(server: URL(string: "https://media-check.invalid")!, accountID: UUID().uuidString)
+        let foreignScope = PocketProgressScope(server: scope.server, accountID: UUID().uuidString)
+        let store = PocketMediaStore()
+        do {
+            try await checkMedia(store, scope: scope, foreignScope: foreignScope)
+            try await checkReadAhead(scope: scope)
+            try await store.removeAccount(in: scope)
+        } catch {
+            try? await store.removeAccount(in: scope)
+            throw error
+        }
+        print("Disk catalog and covers, complete offline downloads, cache isolation, and reader prefetch passed.")
+    }
+
+    private static func checkMedia(_ store: PocketMediaStore, scope: PocketProgressScope, foreignScope: PocketProgressScope) async throws {
+        let image = try Data(contentsOf: URL(filePath: "KomangaPocket/Assets.xcassets/AppIcon.appiconset/AppIcon.png"))
+        let manga = PocketManga(id: "check-series", title: "Media check", author: "", summary: "", libraryName: "Test", cover: .coverReference("check-series"), featured: nil)
+        let chapter = PocketChapter(id: "check-chapter", title: "Chapter", pageCount: 2, currentPage: nil, isRead: false)
+
+        try await store.saveCatalog([manga], in: scope)
+        try await store.cacheCover(image, for: manga.id, in: scope)
+        try await store.saveChapters([chapter], for: manga.id, in: scope)
+        let reopened = PocketMediaStore()
+        let snapshot = await reopened.catalog(in: scope)
+        let cover = await reopened.cover(for: manga.id, in: scope)
+        let chapters = await reopened.chapters(for: manga.id, in: scope)
+        let foreignCatalog = await reopened.catalog(in: foreignScope)
+        precondition(snapshot?.items == [manga] && cover == image && chapters == [chapter] && foreignCatalog == nil)
+
+        _ = try await reopened.prepareDownload(manga, chapter: chapter, in: scope)
+        let partial = try await reopened.savePage(image, number: 1, bookID: chapter.id, in: scope)
+        let incompletePage = await reopened.downloadedPage(1, bookID: chapter.id, in: scope)
+        precondition(!partial.isComplete && partial.pagesSaved == 1 && incompletePage == nil)
+
+        let restarted = PocketMediaStore()
+        let downloads = await restarted.downloads(in: scope)
+        precondition(downloads.first?.pagesSaved == 1)
+        let complete = try await restarted.savePage(image, number: 2, bookID: chapter.id, in: scope)
+        try await restarted.clearCache(in: scope)
+        let downloaded = await restarted.downloadedPage(1, bookID: chapter.id, in: scope)
+        let clearedCatalog = await restarted.catalog(in: scope)
+        let foreignPage = await restarted.downloadedPage(1, bookID: chapter.id, in: foreignScope)
+        precondition(complete.isComplete && downloaded == image && clearedCatalog == nil && foreignPage == nil)
+    }
+
+    @MainActor
+    private static func checkReadAhead(scope: PocketProgressScope) async throws {
+        var starts: [Int: Int] = [:]
+        var fetched: Set<Int> = []
+        let pipeline = PocketPagePipeline(scope: scope, pageCount: 4) { number in
+            starts[number, default: 0] += 1
+            try await Task.sleep(for: .milliseconds(180))
+            fetched.insert(number)
+            return Data([UInt8(number)])
+        }
+        let firstPage = try await pipeline.page(1)
+        precondition(firstPage == .bytes(Data([1])))
+        pipeline.didPresent(1)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while !fetched.contains(2), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        precondition(fetched.contains(2), "Next page should be fetched before navigation.")
+        let nextPage = try await pipeline.page(2)
+        precondition(nextPage == .bytes(Data([2])) && starts[2] == 1, "Turning to a prefetched page must reuse its bytes.")
+        pipeline.stop()
+        do {
+            _ = try await pipeline.page(4)
+            preconditionFailure("A closed reader accepted another request.")
+        } catch is CancellationError {}
+    }
+}

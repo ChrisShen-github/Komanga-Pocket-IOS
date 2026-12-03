@@ -52,6 +52,66 @@ struct KomgaClient: Sendable {
         return PocketCatalogPage(items: items, nextPage: nextPage)
     }
 
+    func recentSeries(
+        _ feed: PocketRecentSeriesFeed,
+        at address: URL,
+        credentials: ServerCredentials,
+        libraryNames: [String: String] = [:]
+    ) async throws -> [PocketManga] {
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let result: KomgaCatalogPage<KomgaSeriesRecord> = try await json(
+            "api/v1/series/\(feed.rawValue)", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [URLQueryItem(name: "size", value: "12"), URLQueryItem(name: "deleted", value: "false")],
+            target: .catalog
+        )
+        _ = try result.nextPage(after: 0)
+        return result.content.prefix(12).filter { $0.deleted != true }.map { series in
+            series.manga(libraryName: libraryNames[series.libraryId] ?? "", cover: .coverReference(series.id))
+        }
+    }
+
+    func collections(at address: URL, credentials: ServerCredentials) async throws -> [PocketServerCollection] {
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let result: KomgaCatalogPage<PocketServerCollection> = try await json(
+            "api/v1/collections", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [URLQueryItem(name: "size", value: "12")], target: .catalog
+        )
+        _ = try result.nextPage(after: 0)
+        return result.content.prefix(12).filter { Self.validIdentifier($0.id) && !$0.name.isEmpty }
+    }
+
+    func collectionSeries(
+        _ id: String,
+        at address: URL,
+        credentials: ServerCredentials,
+        libraryNames: [String: String] = [:]
+    ) async throws -> [PocketManga] {
+        guard Self.validIdentifier(id) else { throw KomgaConnectionError.contentUnavailable }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        var manga: [PocketManga] = []
+        var seen: Set<String> = []
+        var next: Int? = 0
+        while let page = next {
+            let result: KomgaCatalogPage<KomgaSeriesRecord> = try await json(
+                "api/v1/collections/\(id)/series", at: baseURL, using: authentication, session: Self.apiSession,
+                query: [
+                    URLQueryItem(name: "page", value: String(page)),
+                    URLQueryItem(name: "size", value: "50"),
+                    URLQueryItem(name: "deleted", value: "false")
+                ],
+                target: .catalog
+            )
+            manga.append(contentsOf: result.content.lazy.filter { $0.deleted != true && seen.insert($0.id).inserted }.map { series in
+                series.manga(libraryName: libraryNames[series.libraryId] ?? "", cover: .coverReference(series.id))
+            })
+            next = try result.nextPage(after: page)
+        }
+        return manga
+    }
+
     func cover(seriesID: String, at address: URL, credentials: ServerCredentials) async throws -> Data {
         guard Self.validIdentifier(seriesID) else { throw KomgaConnectionError.contentUnavailable }
         let baseURL = try Self.serverURL(from: address.absoluteString)

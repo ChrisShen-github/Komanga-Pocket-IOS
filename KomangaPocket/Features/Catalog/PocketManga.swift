@@ -1,6 +1,6 @@
 import Foundation
 
-struct PocketManga: Identifiable, Hashable, Sendable {
+struct PocketManga: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let title: String
     let author: String
@@ -8,13 +8,42 @@ struct PocketManga: Identifiable, Hashable, Sendable {
     let libraryName: String
     let cover: PocketArtwork?
     let featured: PocketChapter?
+    var tags: [String]? = nil
+    var readingStatus: PocketMangaReadingStatus? = nil
+    var bookCount: Int? = nil
+    var authors: [String]? = nil
 
     func featuring(_ chapter: PocketChapter?) -> PocketManga {
-        PocketManga(id: id, title: title, author: author, summary: summary, libraryName: libraryName, cover: cover, featured: chapter)
+        PocketManga(
+            id: id, title: title, author: author, summary: summary, libraryName: libraryName, cover: cover, featured: chapter,
+            tags: tags, readingStatus: readingStatus, bookCount: bookCount, authors: authors
+        )
+    }
+
+    var currentReadingStatus: PocketMangaReadingStatus? {
+        featured?.hasReadingPosition == true ? .inProgress : readingStatus
+    }
+
+    var authorsForBrowsing: [String] {
+        authors ?? (author.isEmpty ? [] : [author])
     }
 }
 
-struct PocketChapter: Identifiable, Hashable, Sendable {
+enum PocketMangaReadingStatus: String, Codable, CaseIterable, Sendable {
+    case unread, inProgress, read
+}
+
+enum PocketRecentSeriesFeed: String, Sendable {
+    case added = "new"
+    case updated
+}
+
+struct PocketServerCollection: Identifiable, Decodable, Hashable, Sendable {
+    let id: String
+    let name: String
+}
+
+struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let title: String
     let pageCount: Int
@@ -23,6 +52,8 @@ struct PocketChapter: Identifiable, Hashable, Sendable {
     var serverProgress: PocketServerProgress? = nil
     var hasServerProgressSnapshot = false
     var isEPUB = false
+
+    var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
 
     func showing(page: Int?, isRead: Bool? = nil) -> PocketChapter {
         PocketChapter(
@@ -37,7 +68,7 @@ struct PocketCatalogPage: Sendable {
     let nextPage: Int?
 }
 
-enum PocketArtwork: Hashable, Sendable {
+enum PocketArtwork: Codable, Hashable, Sendable {
     case bytes(Data)
     case coverReference(String)
     case coverTile(Int)

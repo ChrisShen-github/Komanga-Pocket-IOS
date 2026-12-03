@@ -23,6 +23,7 @@ struct KomgaSeriesRecord: Decodable, Sendable {
     struct Metadata: Decodable, Sendable {
         let title: String
         let summary: String
+        let tags: [String]?
     }
 
     struct BooksMetadata: Decodable, Sendable {
@@ -31,13 +32,21 @@ struct KomgaSeriesRecord: Decodable, Sendable {
             let role: String
 
             static func displayNames(_ authors: [Author]) -> String {
+                names(authors, preferWriters: true).joined(separator: "、")
+            }
+
+            static func names(_ authors: [Author], preferWriters: Bool = false) -> [String] {
                 let writers = authors.filter { $0.role.caseInsensitiveCompare("writer") == .orderedSame }
-                return (writers.isEmpty ? authors : writers).map(\.name).joined(separator: "、")
+                let names = (preferWriters && !writers.isEmpty ? writers : authors).map(\.name)
+                var seen: Set<String> = []
+                return names.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .filter { !$0.isEmpty && seen.insert($0).inserted }
             }
         }
 
         let authors: [Author]
         let summary: String
+        let tags: [String]?
     }
 
     let id: String
@@ -45,6 +54,10 @@ struct KomgaSeriesRecord: Decodable, Sendable {
     let libraryId: String
     let metadata: Metadata
     let booksMetadata: BooksMetadata?
+    let booksCount: Int?
+    let booksReadCount: Int?
+    let booksInProgressCount: Int?
+    let deleted: Bool?
 
     func manga(libraryName: String, cover: PocketArtwork?) -> PocketManga {
         PocketManga(
@@ -54,8 +67,26 @@ struct KomgaSeriesRecord: Decodable, Sendable {
             summary: metadata.summary.isEmpty ? booksMetadata?.summary ?? "" : metadata.summary,
             libraryName: libraryName,
             cover: cover,
-            featured: nil
+            featured: nil,
+            tags: tags,
+            readingStatus: readingStatus,
+            bookCount: booksCount,
+            authors: BooksMetadata.Author.names(booksMetadata?.authors ?? [])
         )
+    }
+
+    private var tags: [String] {
+        let values = (metadata.tags ?? []) + (booksMetadata?.tags ?? [])
+        return Set(values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty })
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    private var readingStatus: PocketMangaReadingStatus? {
+        guard let booksCount, booksCount > 0,
+              let booksReadCount, let booksInProgressCount else { return nil }
+        if booksReadCount >= booksCount { return .read }
+        if booksReadCount > 0 || booksInProgressCount > 0 { return .inProgress }
+        return .unread
     }
 }
 
@@ -118,7 +149,8 @@ struct KomgaBookRecord: Decodable, Sendable {
             summary: "",
             libraryName: libraryName,
             cover: .coverReference(seriesId),
-            featured: chapter
+            featured: chapter,
+            authors: KomgaSeriesRecord.BooksMetadata.Author.names(metadata.authors ?? [])
         )
     }
 }

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct PocketCoverLoader: Sendable {
+    var allowsNetwork = true
     let load: @MainActor @Sendable (String) async throws -> Data
 }
 
@@ -38,6 +39,11 @@ struct PocketCover: View {
 }
 
 struct PocketArtworkView: View {
+    private struct CoverRequest: Hashable {
+        let artwork: PocketArtwork
+        let allowsNetwork: Bool
+    }
+
     let artwork: PocketArtwork
     var contentMode: ContentMode = .fit
 
@@ -55,7 +61,7 @@ struct PocketArtworkView: View {
                     .foregroundStyle(PocketTheme.quietInk)
             }
         }
-        .task(id: artwork) { await fetchCover() }
+        .task(id: CoverRequest(artwork: artwork, allowsNetwork: coverLoader?.allowsNetwork == true)) { await fetchCover() }
     }
 
     var bitmap: UIImage? {
