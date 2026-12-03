@@ -27,7 +27,7 @@ struct PocketCatalogHome: View {
                 if showsBrowsing {
                     catalogContents
                 } else {
-                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh)
+                    PocketCatalogServerPrompt(onAddServer: onAddServer, onRefresh: onRefresh, showsWelcomePanel: true)
                 }
             }
             .frame(maxWidth: 820, alignment: .leading)
@@ -801,20 +801,49 @@ private struct PocketCatalogToolLabel: View {
 private struct PocketCatalogServerPrompt: View {
     let onAddServer: (() -> Void)?
     let onRefresh: @MainActor () async -> Void
+    var showsWelcomePanel = false
 
     var body: some View {
         if let onAddServer {
-            ContentUnavailableView {
-                Label("尚未连接漫画库", systemImage: "books.vertical")
-            } actions: {
-                Button("添加 Komga 服务器", action: onAddServer)
-                    .buttonStyle(PocketPrimaryButtonStyle())
-                    .accessibilityIdentifier("catalog-add-server")
+            if showsWelcomePanel {
+                VStack(spacing: 18) {
+                    Image("WelcomeMangaPanel")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 396)
+                        .clipShape(.rect(cornerRadius: 5))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5).strokeBorder(PocketTheme.separator)
+                        }
+                        .accessibilityHidden(true)
+
+                    VStack(spacing: 12) {
+                        Text("尚未连接漫画库")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(PocketTheme.ink)
+                            .accessibilityAddTraits(.isHeader)
+                        addServerButton(action: onAddServer)
+                    }
+                    .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                ContentUnavailableView {
+                    Label("尚未连接漫画库", systemImage: "books.vertical")
+                } actions: {
+                    addServerButton(action: onAddServer)
+                }
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
         } else {
             PocketCatalogEmpty(isLoading: true, hasError: false, onRefresh: onRefresh)
         }
+    }
+
+    private func addServerButton(action: @escaping () -> Void) -> some View {
+        Button("添加 Komga 服务器", action: action)
+            .buttonStyle(PocketPrimaryButtonStyle())
+            .accessibilityIdentifier("catalog-add-server")
     }
 }
 
