@@ -5,6 +5,7 @@ struct KomgaCatalogPage<Entry: Decodable & Sendable>: Decodable, Sendable {
     let number: Int?
     let last: Bool?
     let totalPages: Int?
+    let totalElements: Int?
 
     func nextPage(after requestedPage: Int) throws -> Int? {
         if let number, number != requestedPage {
@@ -24,6 +25,7 @@ struct KomgaSeriesRecord: Decodable, Sendable {
         let title: String
         let summary: String
         let tags: [String]?
+        let titleSort: String?
     }
 
     struct BooksMetadata: Decodable, Sendable {
@@ -58,6 +60,13 @@ struct KomgaSeriesRecord: Decodable, Sendable {
     let booksReadCount: Int?
     let booksInProgressCount: Int?
     let deleted: Bool?
+    let lastModified: String?
+
+    var catalogLastModified: Date? {
+        guard let lastModified else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(lastModified))
+            ?? (try? Date.ISO8601FormatStyle().parse(lastModified))
+    }
 
     func manga(libraryName: String, cover: PocketArtwork?) -> PocketManga {
         PocketManga(
@@ -71,7 +80,8 @@ struct KomgaSeriesRecord: Decodable, Sendable {
             tags: tags,
             readingStatus: readingStatus,
             bookCount: booksCount,
-            authors: BooksMetadata.Author.names(booksMetadata?.authors ?? [])
+            authors: BooksMetadata.Author.names(booksMetadata?.authors ?? []),
+            catalogSortTitle: metadata.titleSort.flatMap { $0.isEmpty || $0 == metadata.title ? nil : $0 }
         )
     }
 

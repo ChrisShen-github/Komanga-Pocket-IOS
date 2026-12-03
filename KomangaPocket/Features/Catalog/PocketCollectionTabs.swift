@@ -40,6 +40,9 @@ struct PocketCollectionTabs: View {
     @State private var collections: [PocketServerCollection] = []
     @State private var pendingCatalogItems: [PocketManga] = []
     @State private var pendingCatalogPage: Int?
+    @State private var pendingCatalogWatermark: Date?
+    @State private var pendingCatalogLibraries: [String: String]?
+    @State private var catalogSnapshot: PocketCachedCatalog?
     @State private var didLoad = false
     @State private var isFetching = false
     @State private var loadError: String?
@@ -156,19 +159,24 @@ struct PocketCollectionTabs: View {
                 // Browsing and foreground cover requests continue independently of this pass.
             }
         }
-        .task(id: connection.libraries != nil) {
+        .task(id: connection.libraries) {
             if demoScreen == .reader, !didOpenDemoReader,
                let manga = homeItems.first, let chapter = manga.featured {
                 didOpenDemoReader = true
                 openReader(manga, chapter, chapters: PocketDemoCatalog.chapters)
             }
-            if !isDemo, !didLoad, connection.libraries != nil { await refreshShelf() }
+            if !isDemo, let libraryNames = catalogLibraryNames,
+               !didLoad || libraryNames != catalogSnapshot?.libraries { await refreshShelf() }
         }
         .onChange(of: scenePhase) { _, phase in
             guard !isDemo, phase == .active else { return }
             Task {
                 if connection.connectionError != nil { await connection.refresh() }
-                await fetchRecents()
+                if let catalogSnapshot, catalogSnapshot.updated.timeIntervalSinceNow < -300 {
+                    await refreshShelf()
+                } else {
+                    await fetchRecents()
+                }
             }
         }
     }
@@ -254,11 +262,7 @@ struct PocketCollectionTabs: View {
         bookmarks.activate(scope)
         guard let scope else { return }
         async let offlineDownloads: Void = connection.downloads.activate(scope)
-        if let saved = await connection.media.catalog(in: scope), !Task.isCancelled,
-           scope == connection.progressScope, series.isEmpty, !didLoad {
-            series = saved.items
-            showingCachedCatalog = true
-        }
+        await restoreCatalogSnapshot(in: scope)
         await offlineDownloads
     }
 
@@ -420,39 +424,136 @@ struct PocketCollectionTabs: View {
         }
     }
 
+    private var catalogLibraryNames: [String: String]? {
+        connection.libraries.map { libraries in
+            Dictionary(libraries.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    private func restoreCatalogSnapshot(in scope: PocketProgressScope) async {
+        guard catalogSnapshot == nil,
+              let saved = await connection.media.catalog(in: scope),
+              !Task.isCancelled, scope == connection.progressScope,
+              catalogSnapshot == nil, !didLoad else { return }
+        catalogSnapshot = saved
+        series = saved.items
+        showingCachedCatalog = true
+    }
+
     private func fetchCatalog() async {
-        guard !isFetching else { return }
+        guard !isFetching, let scope = connection.progressScope, let libraries = catalogLibraryNames else { return }
         isFetching = true
         loadError = nil
         defer { isFetching = false }
         do {
-            let startingPage = pendingCatalogPage ?? 0
-            let retainSnapshot = showingCachedCatalog || didLoad
-            var loaded = startingPage == 0 ? [] : pendingCatalogItems
-            var ids = Set(loaded.map(\.id))
-            var next: Int? = startingPage
-            while let page = next {
-                pendingCatalogPage = page
-                let result = try await connection.catalogPage(page)
-                try Task.checkCancellation()
-                loaded.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
-                pendingCatalogItems = loaded
-                if !retainSnapshot { series = loaded }
-                next = result.nextPage
+            await restoreCatalogSnapshot(in: scope)
+            try checkCatalogConnection(scope: scope, libraries: libraries)
+            let snapshot: PocketCachedCatalog
+            if pendingCatalogPage == nil, let cached = catalogSnapshot,
+               let refreshed = try await incrementalCatalog(cached, in: scope, libraries: libraries) {
+                snapshot = refreshed
+            } else {
+                snapshot = try await fullCatalog(in: scope, libraries: libraries)
             }
+            try checkCatalogConnection(scope: scope, libraries: libraries)
             pendingCatalogPage = nil
             pendingCatalogItems = []
-            series = loaded
+            pendingCatalogWatermark = nil
+            pendingCatalogLibraries = nil
+            if series != snapshot.items {
+                series = snapshot.items
+                catalogRevision += 1
+            }
+            catalogSnapshot = snapshot
             showingCachedCatalog = false
             didLoad = true
-            catalogRevision += 1
-            if let scope = connection.progressScope { try? await connection.media.saveCatalog(loaded, in: scope) }
+            try? await connection.media.saveCatalog(snapshot, in: scope)
+        } catch is CancellationError {
+            return
         } catch {
             if !Task.isCancelled {
                 let message = series.isEmpty ? "漫画库加载失败。" : "漫画库加载中断，已加载的作品仍可浏览。"
                 loadError = "\(message)\(error.localizedDescription)"
             }
         }
+    }
+
+    private func incrementalCatalog(
+        _ cached: PocketCachedCatalog,
+        in scope: PocketProgressScope,
+        libraries: [String: String]
+    ) async throws -> PocketCachedCatalog? {
+        guard cached.libraries == libraries, let watermark = cached.watermark,
+              let lastFull = cached.lastFullRefresh else { return nil }
+        let fullAge = Date.now.timeIntervalSince(lastFull)
+        guard fullAge >= 0, fullAge < 86_400 else { return nil }
+
+        var delta = PocketCatalogDelta(watermark: watermark)
+        var nextPage: Int? = 0
+        do {
+            while let page = nextPage {
+                guard page < 12 else { return nil }
+                let updates = try await connection.catalogChanges(page, in: scope)
+                try checkCatalogConnection(scope: scope, libraries: libraries)
+                if page == 0, let newest = updates.changes.first?.lastModified, newest < watermark { return nil }
+                nextPage = delta.apply(updates)
+            }
+        } catch KomgaConnectionError.endpointUnavailable, KomgaConnectionError.invalidResponse {
+            return nil
+        }
+
+        let items = delta.merged(with: cached.items)
+        // An item can vanish without a tombstone after a hard delete or loss of access.
+        let active = try await connection.catalogPage(0, pageSize: 1).totalCount
+        if let active, active != items.count { return nil }
+        return PocketCachedCatalog(
+            items: items, updated: .now, watermark: delta.watermark, lastFullRefresh: lastFull, libraries: libraries
+        )
+    }
+
+    private func fullCatalog(in scope: PocketProgressScope, libraries: [String: String]) async throws -> PocketCachedCatalog {
+        if pendingCatalogLibraries != libraries {
+            pendingCatalogPage = nil
+            pendingCatalogItems = []
+        }
+        let startingPage = pendingCatalogPage ?? 0
+        if startingPage == 0 {
+            // Anchor before scanning so changes made mid-scan remain eligible for the next delta.
+            let latest = try? await connection.catalogChanges(0, pageSize: 1, in: scope)
+            try checkCatalogConnection(scope: scope, libraries: libraries)
+            pendingCatalogWatermark = latest.map { $0.changes.first?.lastModified ?? .distantPast }
+            pendingCatalogLibraries = libraries
+        }
+        let retainSnapshot = catalogSnapshot != nil || didLoad
+        var loaded = startingPage == 0 ? [] : pendingCatalogItems
+        var ids = Set(loaded.map(\.id))
+        var next: Int? = startingPage
+        var expectedCount: Int?
+        while let page = next {
+            pendingCatalogPage = page
+            let result = try await connection.catalogPage(page)
+            try checkCatalogConnection(scope: scope, libraries: libraries)
+            loaded.append(contentsOf: result.items.filter { ids.insert($0.id).inserted })
+            pendingCatalogItems = loaded
+            if !retainSnapshot { series = loaded }
+            expectedCount = result.totalCount
+            next = result.nextPage
+        }
+        if let expectedCount, loaded.count != expectedCount {
+            pendingCatalogPage = nil
+            pendingCatalogItems = []
+            throw KomgaConnectionError.invalidResponse
+        }
+        let now = Date.now
+        return PocketCachedCatalog(
+            items: PocketCatalogDelta.ordered(loaded), updated: now,
+            watermark: pendingCatalogWatermark, lastFullRefresh: now, libraries: libraries
+        )
+    }
+
+    private func checkCatalogConnection(scope: PocketProgressScope, libraries: [String: String]) throws {
+        try Task.checkCancellation()
+        guard connection.progressScope == scope, libraries == catalogLibraryNames else { throw CancellationError() }
     }
 
     private func conflictDialog(inReader: Bool) -> PocketReadingConflictDialog {

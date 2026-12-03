@@ -5,6 +5,9 @@ import ImageIO
 struct PocketCachedCatalog: Codable, Sendable {
     let items: [PocketManga]
     let updated: Date
+    var watermark: Date? = nil
+    var lastFullRefresh: Date? = nil
+    var libraries: [String: String]? = nil
 }
 
 struct PocketOfflineDownload: Codable, Identifiable, Sendable {
@@ -50,9 +53,9 @@ actor PocketMediaStore {
         return read(PocketCachedCatalog.self, at: directory.appending(path: "catalog.json"))
     }
 
-    func saveCatalog(_ items: [PocketManga], in scope: PocketProgressScope) throws {
+    func saveCatalog(_ snapshot: PocketCachedCatalog, in scope: PocketProgressScope) throws {
+        try Task.checkCancellation()
         guard let directory = cacheDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
-        let snapshot = PocketCachedCatalog(items: items, updated: .now)
         let data = try JSONEncoder().encode(snapshot)
         guard data.count <= maximumCatalogBytes else { return }
         try write(data, at: directory.appending(path: "catalog.json"))

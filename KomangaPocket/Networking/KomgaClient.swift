@@ -49,7 +49,34 @@ struct KomgaClient: Sendable {
         let items = result.content.map { series in
             series.manga(libraryName: libraryNames[series.libraryId] ?? "", cover: .coverReference(series.id))
         }
-        return PocketCatalogPage(items: items, nextPage: nextPage)
+        return PocketCatalogPage(items: items, nextPage: nextPage, totalCount: result.totalElements)
+    }
+
+    func catalogChanges(
+        _ page: Int,
+        pageSize: Int = 100,
+        at address: URL,
+        credentials: ServerCredentials,
+        libraryNames: [String: String]
+    ) async throws -> PocketCatalogChangesPage {
+        guard (0...Int(Int32.max)).contains(page), (1...100).contains(pageSize) else {
+            throw KomgaConnectionError.invalidCatalogPage
+        }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let result: KomgaCatalogPage<KomgaSeriesRecord> = try await json(
+            "api/v1/series/latest", at: baseURL, using: authentication, session: Self.apiSession,
+            query: [URLQueryItem(name: "page", value: String(page)), URLQueryItem(name: "size", value: String(pageSize))],
+            target: .catalog
+        )
+        let changes = try result.content.map { series in
+            guard let modified = series.catalogLastModified, let isDeleted = series.deleted else {
+                throw KomgaConnectionError.invalidResponse
+            }
+            let manga = series.manga(libraryName: libraryNames[series.libraryId] ?? "", cover: .coverReference(series.id))
+            return PocketCatalogChange(item: manga, lastModified: modified, isDeleted: isDeleted)
+        }
+        return PocketCatalogChangesPage(changes: changes, nextPage: try result.nextPage(after: page))
     }
 
     func recentSeries(

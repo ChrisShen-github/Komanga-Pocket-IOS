@@ -152,10 +152,18 @@ final class ConnectionModel {
         try await media.clearCache(in: scope)
     }
 
-    func catalogPage(_ page: Int) async throws -> PocketCatalogPage {
+    func catalogPage(_ page: Int, pageSize: Int = 100) async throws -> PocketCatalogPage {
         let (scope, credentials, libraries) = try authorizedCatalog()
         return try await client.catalogPage(
-            page, at: scope.server, credentials: credentials, libraryNames: names(of: libraries)
+            page, pageSize: pageSize, at: scope.server, credentials: credentials, libraryNames: names(of: libraries)
+        )
+    }
+
+    func catalogChanges(_ page: Int, pageSize: Int = 100, in scope: PocketProgressScope) async throws -> PocketCatalogChangesPage {
+        let (activeScope, credentials, libraries) = try authorizedCatalog()
+        guard scope == activeScope else { throw CancellationError() }
+        return try await client.catalogChanges(
+            page, pageSize: pageSize, at: scope.server, credentials: credentials, libraryNames: names(of: libraries)
         )
     }
 

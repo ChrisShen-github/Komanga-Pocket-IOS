@@ -12,11 +12,12 @@ struct PocketManga: Identifiable, Codable, Hashable, Sendable {
     var readingStatus: PocketMangaReadingStatus? = nil
     var bookCount: Int? = nil
     var authors: [String]? = nil
+    var catalogSortTitle: String? = nil
 
     func featuring(_ chapter: PocketChapter?) -> PocketManga {
         PocketManga(
             id: id, title: title, author: author, summary: summary, libraryName: libraryName, cover: cover, featured: chapter,
-            tags: tags, readingStatus: readingStatus, bookCount: bookCount, authors: authors
+            tags: tags, readingStatus: readingStatus, bookCount: bookCount, authors: authors, catalogSortTitle: catalogSortTitle
         )
     }
 
@@ -66,6 +67,58 @@ struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
 struct PocketCatalogPage: Sendable {
     let items: [PocketManga]
     let nextPage: Int?
+    let totalCount: Int?
+}
+
+struct PocketCatalogChange: Sendable {
+    let item: PocketManga
+    let lastModified: Date
+    let isDeleted: Bool
+}
+
+struct PocketCatalogChangesPage: Sendable {
+    let changes: [PocketCatalogChange]
+    let nextPage: Int?
+}
+
+struct PocketCatalogDelta {
+    private let cutoff: Date
+    private var changes: [String: PocketCatalogChange] = [:]
+    private(set) var watermark: Date
+
+    init(watermark: Date) {
+        self.watermark = watermark
+        cutoff = watermark.addingTimeInterval(-15)
+    }
+
+    mutating func apply(_ page: PocketCatalogChangesPage) -> Int? {
+        for change in page.changes where change.lastModified >= cutoff {
+            watermark = max(watermark, change.lastModified)
+            if let previous = changes[change.item.id], previous.lastModified >= change.lastModified { continue }
+            changes[change.item.id] = change
+        }
+        // The server sorts by descending lastModified. Keep the boundary second in the next scan.
+        guard let last = page.changes.last, last.lastModified >= cutoff else { return nil }
+        return page.nextPage
+    }
+
+    func merged(with items: [PocketManga]) -> [PocketManga] {
+        if changes.isEmpty { return items }
+        var byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for (id, change) in changes {
+            byID[id] = change.isDeleted ? nil : change.item
+        }
+        return Self.ordered(Array(byID.values))
+    }
+
+    static func ordered(_ items: [PocketManga]) -> [PocketManga] {
+        items.sorted { lhs, rhs in
+            let comparison = (lhs.catalogSortTitle ?? lhs.title).localizedStandardCompare(rhs.catalogSortTitle ?? rhs.title)
+            if comparison != .orderedSame { return comparison == .orderedAscending }
+            let titleComparison = lhs.title.localizedStandardCompare(rhs.title)
+            return titleComparison == .orderedSame ? lhs.id < rhs.id : titleComparison == .orderedAscending
+        }
+    }
 }
 
 enum PocketArtwork: Codable, Hashable, Sendable {

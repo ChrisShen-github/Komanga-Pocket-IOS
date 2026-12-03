@@ -8,6 +8,7 @@ struct MediaReadingChecks {
         let foreignScope = PocketProgressScope(server: scope.server, accountID: UUID().uuidString)
         let store = PocketMediaStore()
         do {
+            try checkCatalogDelta()
             try await checkMedia(store, scope: scope, foreignScope: foreignScope)
             try await checkReadAhead(scope: scope)
             try await store.removeAccount(in: scope)
@@ -15,7 +16,7 @@ struct MediaReadingChecks {
             try? await store.removeAccount(in: scope)
             throw error
         }
-        print("Disk catalog, cover warmup, complete offline downloads, cache isolation, and reader prefetch passed.")
+        print("Incremental catalog, disk cache, cover warmup, complete offline downloads, cache isolation, and reader prefetch passed.")
     }
 
     private static func checkMedia(_ store: PocketMediaStore, scope: PocketProgressScope, foreignScope: PocketProgressScope) async throws {
@@ -25,7 +26,11 @@ struct MediaReadingChecks {
 
         let missingCover = await store.coverWarmupStatus(for: manga.id, in: scope)
         guard case .missing = missingCover else { preconditionFailure("Expected a missing cover before warmup.") }
-        try await store.saveCatalog([manga], in: scope)
+        let initialSnapshot = PocketCachedCatalog(
+            items: [manga], updated: .now, watermark: Date(timeIntervalSince1970: 5_000),
+            lastFullRefresh: .now, libraries: ["library": "Test"]
+        )
+        try await store.saveCatalog(initialSnapshot, in: scope)
         try await store.cacheCover(image, for: manga.id, in: scope, allowsEviction: false)
         try await store.saveChapters([chapter], for: manga.id, in: scope)
         let reopened = PocketMediaStore()
@@ -39,6 +44,7 @@ struct MediaReadingChecks {
         let chapters = await reopened.chapters(for: manga.id, in: scope)
         let foreignCatalog = await reopened.catalog(in: foreignScope)
         precondition(snapshot?.items == [manga] && cover == image && chapters == [chapter] && foreignCatalog == nil)
+        precondition(snapshot?.watermark == initialSnapshot.watermark && snapshot?.libraries == initialSnapshot.libraries)
 
         _ = try await reopened.prepareDownload(manga, chapter: chapter, in: scope)
         let partial = try await reopened.savePage(image, number: 1, bookID: chapter.id, in: scope)
@@ -54,6 +60,38 @@ struct MediaReadingChecks {
         let clearedCatalog = await restarted.catalog(in: scope)
         let foreignPage = await restarted.downloadedPage(1, bookID: chapter.id, in: foreignScope)
         precondition(complete.isComplete && downloaded == image && clearedCatalog == nil && foreignPage == nil)
+    }
+
+    private static func checkCatalogDelta() throws {
+        func item(_ id: String, _ title: String) -> PocketManga {
+            PocketManga(id: id, title: title, author: "", summary: "", libraryName: "Test", cover: nil, featured: nil)
+        }
+        let original = [item("alpha", "Alpha"), item("delete", "Delete"), item("retain", "Retain")]
+        let watermark = Date(timeIntervalSince1970: 5_000)
+        var delta = PocketCatalogDelta(watermark: watermark)
+        let renamed = item("alpha", "Zulu")
+        let added = item("added", "Added")
+        let changed = watermark.addingTimeInterval(20)
+        let next = delta.apply(PocketCatalogChangesPage(changes: [
+            PocketCatalogChange(item: added, lastModified: changed, isDeleted: false),
+            PocketCatalogChange(item: renamed, lastModified: watermark, isDeleted: false)
+        ], nextPage: 1))
+        precondition(next == 1, "Records in the boundary second must not cut off pagination.")
+        let done = delta.apply(PocketCatalogChangesPage(changes: [
+            PocketCatalogChange(item: original[1], lastModified: watermark, isDeleted: true),
+            PocketCatalogChange(item: original[0], lastModified: watermark.addingTimeInterval(-1), isDeleted: false),
+            PocketCatalogChange(item: item("retain", "Stale"), lastModified: watermark.addingTimeInterval(-60), isDeleted: false)
+        ], nextPage: 2))
+        precondition(done == nil && delta.watermark == changed)
+        precondition(delta.merged(with: original) == [added, original[2], renamed])
+
+        struct LegacyCatalog: Encodable {
+            let items: [PocketManga]
+            let updated: Date
+        }
+        let encoded = try JSONEncoder().encode(LegacyCatalog(items: original, updated: watermark))
+        let legacy = try JSONDecoder().decode(PocketCachedCatalog.self, from: encoded)
+        precondition(legacy.items == original && legacy.watermark == nil && legacy.lastFullRefresh == nil)
     }
 
     @MainActor
