@@ -107,7 +107,19 @@ final class PocketCatalogLibraryState {
     var selectedReadingStatus: PocketMangaReadingStatus?
     var selectedFolder: UUID?
     var order = CatalogOrder.shelf
-    var layout = CatalogLayout.standard
+    private static let layoutPreferenceKey = "pocket.catalogLayout"
+    @ObservationIgnored private let remembersLayout: Bool
+    var layout: CatalogLayout {
+        didSet {
+            if remembersLayout { UserDefaults.standard.set(layout.rawValue, forKey: Self.layoutPreferenceKey) }
+        }
+    }
+
+    init(remembersLayout: Bool) {
+        self.remembersLayout = remembersLayout
+        let saved = remembersLayout ? UserDefaults.standard.string(forKey: Self.layoutPreferenceKey) : nil
+        layout = saved.flatMap(CatalogLayout.init(rawValue:)) ?? .standard
+    }
 }
 
 struct PocketCatalogLibrary: View {
@@ -134,14 +146,21 @@ struct PocketCatalogLibrary: View {
     let onOpen: (PocketManga) -> Void
     @Bindable var presentationState: PocketCatalogLibraryState
     var favoriteFolders: [PocketFavoriteFolder] = []
+    var coverTransitionNamespace: Namespace.ID? = nil
     var showsBrowsing: Bool = true
     var onAddServer: (() -> Void)? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var searchFocused: Bool
     @State private var openSheet: CatalogSheet?
+    @State private var filterDetent: PresentationDetent = .medium
+
+    private var isWide: Bool { horizontalSizeClass == .regular }
+    private var contentWidth: CGFloat { isWide ? 1_040 : 900 }
+    private var gridSpacing: CGFloat { isWide ? PocketSpacing.md : PocketSpacing.sm }
 
     private var query: String {
         get { presentationState.query }
@@ -192,7 +211,7 @@ struct PocketCatalogLibrary: View {
                         catalogContents
                     }
                     .padding(.horizontal, PocketSpacing.page)
-                    .frame(maxWidth: 900, alignment: .leading)
+                    .frame(maxWidth: contentWidth, alignment: .leading)
                     .padding(.top, PocketSpacing.md)
                     .padding(.bottom, PocketSpacing.xl)
                     .frame(maxWidth: .infinity)
@@ -279,7 +298,7 @@ struct PocketCatalogLibrary: View {
             .padding(.horizontal, PocketSpacing.page)
             .padding(.top, PocketSpacing.xs)
             .padding(.bottom, PocketSpacing.sm)
-            .frame(maxWidth: 900)
+            .frame(maxWidth: contentWidth)
             .frame(maxWidth: .infinity)
             PocketCatalogRule()
         }
@@ -360,6 +379,9 @@ struct PocketCatalogLibrary: View {
     ) -> some View {
         Button {
             searchFocused = false
+            if sheet == .filters {
+                filterDetent = preferredFilterDetent
+            }
             openSheet = sheet
         } label: {
             PocketCatalogToolLabel(
@@ -425,22 +447,38 @@ struct PocketCatalogLibrary: View {
         if layout == .list { return [GridItem(.flexible())] }
         if dynamicTypeSize >= .accessibility3 { return [GridItem(.flexible())] }
         if layout == .standard && horizontalSizeClass == .compact && !dynamicTypeSize.isAccessibilitySize {
-            return Array(repeating: GridItem(.flexible(), spacing: PocketSpacing.sm, alignment: .top), count: 3)
+            return Array(repeating: GridItem(.flexible(), spacing: gridSpacing, alignment: .top), count: 3)
         }
 
-        let minimumWidth = dynamicTypeSize.isAccessibilitySize ? 142 : layout.minimumTileWidth
-        return [GridItem(.adaptive(minimum: minimumWidth, maximum: 240), spacing: PocketSpacing.sm, alignment: .top)]
+        let minimumWidth: CGFloat
+        let maximumWidth: CGFloat
+        switch layout {
+        case .standard where isWide:
+            minimumWidth = dynamicTypeSize.isAccessibilitySize ? 142 : 124
+            maximumWidth = 176
+        case .large where isWide:
+            minimumWidth = 164
+            maximumWidth = 216
+        case .compact where isWide:
+            minimumWidth = dynamicTypeSize.isAccessibilitySize ? 142 : 96
+            maximumWidth = 144
+        default:
+            minimumWidth = dynamicTypeSize.isAccessibilitySize ? 142 : layout.minimumTileWidth
+            maximumWidth = 240
+        }
+        return [GridItem(.adaptive(minimum: minimumWidth, maximum: maximumWidth), spacing: gridSpacing, alignment: .top)]
     }
 
     private func books(_ items: [PocketManga]) -> some View {
         let favorites = Set(favoriteFolders.flatMap(\.seriesIDs))
-        return LazyVGrid(columns: columns, alignment: .leading, spacing: layout == .list ? 0 : PocketSpacing.lg) {
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: layout == .list ? 0 : PocketSpacing.page) {
             ForEach(items) { item in
                 PocketCatalogTile(
                     manga: item,
                     showsAuthor: true,
                     presentation: layout == .list ? .list : .grid,
-                    isFavorite: favorites.contains(item.id)
+                    isFavorite: favorites.contains(item.id),
+                    coverTransitionNamespace: coverTransitionNamespace
                 ) { onOpen(item) }
             }
         }
@@ -453,7 +491,7 @@ struct PocketCatalogLibrary: View {
         switch sheet {
         case .filters:
             filterSheet
-                .presentationDetents([.large])
+                .presentationDetents(filterDetents, selection: selectedFilterDetent)
         case .order:
             selectionSheet(title: "排序", options: CatalogOrder.allCases, selection: order, label: \.label) { choice in
                 if order != choice {
@@ -471,47 +509,37 @@ struct PocketCatalogLibrary: View {
         }
     }
 
+    private var preferredFilterDetent: PresentationDetent {
+        if dynamicTypeSize.isAccessibilitySize || verticalSizeClass == .compact { return .large }
+        return isWide ? .height(520) : .medium
+    }
+
+    private var filterDetents: Set<PresentationDetent> {
+        [preferredFilterDetent, .large]
+    }
+
+    private var selectedFilterDetent: Binding<PresentationDetent> {
+        Binding(
+            get: { filterDetents.contains(filterDetent) ? filterDetent : preferredFilterDetent },
+            set: { filterDetent = $0 }
+        )
+    }
+
     private var filterSheet: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 sheetHeader("筛选漫画", subtitle: "已选 \(activeFilterCount) 项")
                 PocketCatalogRule()
                 ScrollView {
-                    VStack(alignment: .leading, spacing: PocketSpacing.lg) {
-                        let libraryChoices = libraryNames.map { CatalogFilterChoice(value: Optional($0), name: Text(verbatim: $0)) }
+                    VStack(alignment: .leading, spacing: PocketSpacing.md) {
                         filterSection("漫画库") {
+                            let libraryChoices = libraryNames.map {
+                                CatalogFilterChoice(value: Optional($0), name: Text(verbatim: $0))
+                            }
                             filterOptions(
                                 [CatalogFilterChoice(value: nil, name: Text("全部漫画库"))] + libraryChoices,
                                 selection: $presentationState.selectedLibrary
                             )
-                        }
-
-                        let optionsForAuthors = authors
-                        if !optionsForAuthors.isEmpty {
-                            filterSection("作者") {
-                                filterDestination("作者", current: selectedAuthor.map { Text(verbatim: $0) } ?? Text("所有作者")) {
-                                    CatalogFilterOptionsPage(
-                                        title: "作者", allLabel: "所有作者", selection: $presentationState.selectedAuthor,
-                                        options: optionsForAuthors.map {
-                                            CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        let optionsForTags = tags
-                        if !optionsForTags.isEmpty {
-                            filterSection("标签") {
-                                filterDestination("标签", current: selectedTag.map { Text(verbatim: $0) } ?? Text("全部标签")) {
-                                    CatalogFilterOptionsPage(
-                                        title: "标签", allLabel: "全部标签", selection: $presentationState.selectedTag,
-                                        options: optionsForTags.map {
-                                            CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
-                                        }
-                                    )
-                                }
-                            }
                         }
 
                         filterSection("阅读状态") {
@@ -524,54 +552,114 @@ struct PocketCatalogLibrary: View {
                             )
                         }
 
-                        if !favoriteFolders.isEmpty {
-                            filterSection("收藏夹") {
-                                filterDestination(
-                                    "收藏夹",
-                                    current: favoriteFolders.first { $0.id == selectedFolder }
-                                        .map { Text(verbatim: $0.name) } ?? Text("不限收藏夹")
-                                ) {
-                                    CatalogFilterOptionsPage(
-                                        title: "收藏夹", allLabel: "不限收藏夹", selection: $presentationState.selectedFolder,
-                                        options: favoriteFolders.map {
-                                            CatalogFilterChoice(value: $0.id, name: Text(verbatim: $0.name), searchName: $0.name)
-                                        }
-                                    )
-                                }
-                            }
-                        }
+                        secondaryFilters
                     }
                     .padding(.horizontal, PocketSpacing.page)
-                    .padding(.vertical, PocketSpacing.lg)
+                    .padding(.vertical, PocketSpacing.md)
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    VStack(spacing: 0) {
-                        PocketCatalogRule()
-                        HStack(spacing: PocketSpacing.sm) {
-                            Button("重置") {
-                                clearSelection()
-                                PocketFeedback.selection()
-                            }
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(activeFilterCount > 0 ? PocketTheme.accent : PocketTheme.quietInk)
-                            .frame(minWidth: 64, minHeight: 48)
-                            .buttonStyle(PocketPressStyle())
-                            .disabled(activeFilterCount == 0)
-                            .accessibilityIdentifier("library-filter-reset")
-
-                            Button("显示结果") { openSheet = nil }
-                                .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
-                                .accessibilityIdentifier("library-filter-apply")
-                        }
-                        .padding(.horizontal, PocketSpacing.page)
-                        .padding(.vertical, PocketSpacing.sm)
-                    }
-                    .background(PocketTheme.paper, ignoresSafeAreaEdges: .bottom)
-                }
+                filterFooter
             }
+            .frame(maxWidth: 500)
+            .frame(maxWidth: .infinity)
             .background(PocketTheme.paper)
             .toolbar(.hidden, for: .navigationBar)
         }
+    }
+
+    @ViewBuilder
+    private var secondaryFilters: some View {
+        let authorOptions = authors
+        let tagOptions = tags
+        if !authorOptions.isEmpty || !tagOptions.isEmpty || !favoriteFolders.isEmpty {
+            VStack(spacing: 0) {
+                if !authorOptions.isEmpty {
+                    filterDestination(
+                        "作者",
+                        current: selectedAuthor.map { Text(verbatim: $0) } ?? Text("所有作者"),
+                        hasSelection: selectedAuthor != nil,
+                        identifier: "library-filter-author"
+                    ) {
+                        CatalogFilterOptionsPage(
+                            title: "作者", allLabel: "所有作者", selection: $presentationState.selectedAuthor,
+                            options: authorOptions.map {
+                                CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
+                            }
+                        )
+                    }
+                }
+
+                if !tagOptions.isEmpty {
+                    if !authorOptions.isEmpty { PocketCatalogRule().padding(.horizontal, PocketSpacing.sm) }
+                    filterDestination(
+                        "标签",
+                        current: selectedTag.map { Text(verbatim: $0) } ?? Text("全部标签"),
+                        hasSelection: selectedTag != nil,
+                        identifier: "library-filter-tag"
+                    ) {
+                        CatalogFilterOptionsPage(
+                            title: "标签", allLabel: "全部标签", selection: $presentationState.selectedTag,
+                            options: tagOptions.map {
+                                CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
+                            }
+                        )
+                    }
+                }
+
+                if !favoriteFolders.isEmpty {
+                    if !authorOptions.isEmpty || !tagOptions.isEmpty {
+                        PocketCatalogRule().padding(.horizontal, PocketSpacing.sm)
+                    }
+                    filterDestination(
+                        "收藏夹",
+                        current: favoriteFolders.first { $0.id == selectedFolder }
+                            .map { Text(verbatim: $0.name) } ?? Text("不限收藏夹"),
+                        hasSelection: selectedFolder != nil,
+                        identifier: "library-filter-folder"
+                    ) {
+                        CatalogFilterOptionsPage(
+                            title: "收藏夹", allLabel: "不限收藏夹", selection: $presentationState.selectedFolder,
+                            options: favoriteFolders.map {
+                                CatalogFilterChoice(value: $0.id, name: Text(verbatim: $0.name), searchName: $0.name)
+                            }
+                        )
+                    }
+                }
+            }
+            .background(PocketTheme.subtle.opacity(0.56), in: .rect(cornerRadius: PocketRadius.control))
+            .overlay {
+                RoundedRectangle(cornerRadius: PocketRadius.control)
+                    .strokeBorder(PocketTheme.separator)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private var filterFooter: some View {
+        VStack(spacing: 0) {
+            PocketCatalogRule()
+            let actionLayout = dynamicTypeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xxs))
+                : AnyLayout(HStackLayout(spacing: PocketSpacing.sm))
+            actionLayout {
+                Button("重置") {
+                    clearSelection()
+                    PocketFeedback.selection()
+                }
+                .font(.body.weight(.semibold))
+                .foregroundStyle(activeFilterCount > 0 ? PocketTheme.accent : PocketTheme.quietInk)
+                .frame(minWidth: 64, minHeight: 44)
+                .buttonStyle(PocketPressStyle())
+                .disabled(activeFilterCount == 0)
+                .accessibilityIdentifier("library-filter-reset")
+
+                Button("显示结果") { openSheet = nil }
+                    .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
+                    .accessibilityIdentifier("library-filter-apply")
+            }
+            .padding(.horizontal, PocketSpacing.page)
+            .padding(.vertical, PocketSpacing.xs)
+        }
+        .background(PocketTheme.paper, ignoresSafeAreaEdges: .bottom)
     }
 
     private func sheetHeader(_ title: LocalizedStringKey, subtitle: LocalizedStringKey? = nil) -> some View {
@@ -603,8 +691,8 @@ struct PocketCatalogLibrary: View {
             .accessibilityLabel("关闭")
             .accessibilityIdentifier(subtitle == nil ? "library-options-close" : "library-filter-close")
         }
-        .padding(.top, PocketSpacing.lg)
-        .padding(.bottom, PocketSpacing.md)
+        .padding(.top, PocketSpacing.page)
+        .padding(.bottom, PocketSpacing.sm)
         .padding(.horizontal, PocketSpacing.page)
     }
 
@@ -634,6 +722,8 @@ struct PocketCatalogLibrary: View {
                 .padding(PocketSpacing.page)
             }
         }
+        .frame(maxWidth: 500)
+        .frame(maxWidth: .infinity)
         .background(PocketTheme.paper)
         .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.medium, .large])
     }
@@ -654,44 +744,50 @@ struct PocketCatalogLibrary: View {
     private func filterDestination<Content: View>(
         _ label: LocalizedStringKey,
         current: Text,
+        hasSelection: Bool,
+        identifier: String,
         @ViewBuilder destination: () -> Content
     ) -> some View {
         NavigationLink {
             destination()
+                .onAppear { filterDetent = .large }
         } label: {
             HStack(spacing: PocketSpacing.xs) {
-                current
-                    .font(PocketTypography.metadata)
-                    .foregroundStyle(PocketTheme.ink)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                let titleLayout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xxs))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PocketSpacing.sm))
+                titleLayout {
+                    Text(label)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PocketTheme.ink)
+                        .fixedSize(horizontal: !dynamicTypeSize.isAccessibilitySize, vertical: false)
+                    current
+                        .font(PocketTypography.metadata)
+                        .foregroundStyle(hasSelection ? PocketTheme.accent : PocketTheme.secondaryInk)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: dynamicTypeSize.isAccessibilitySize ? .leading : .trailing)
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(PocketTheme.secondaryInk)
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, PocketSpacing.sm)
+            .padding(.vertical, PocketSpacing.xxs)
             .frame(minHeight: 44)
-            .background(PocketTheme.subtle, in: .rect(cornerRadius: PocketRadius.control))
             .contentShape(Rectangle())
         }
         .buttonStyle(PocketPressStyle(scale: 0.99))
         .accessibilityLabel(Text(label))
         .accessibilityValue(current)
+        .accessibilityIdentifier(identifier)
     }
 
     private func filterOptions<Value: Hashable>(
         _ options: [CatalogFilterChoice<Value>], selection: Binding<Value>
     ) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: PocketSpacing.xs) {
-                filterChips(options, selection: selection)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-
-            VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
-                filterChips(options, selection: selection)
-            }
+        CatalogChipRows {
+            filterChips(options, selection: selection)
         }
     }
 
@@ -712,7 +808,9 @@ struct PocketCatalogLibrary: View {
                             .font(.caption2.weight(.semibold))
                             .accessibilityHidden(true)
                     }
-                    option.name.font(.subheadline.weight(.medium))
+                    option.name
+                        .font(.subheadline.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .foregroundStyle(selected ? PocketTheme.accent : PocketTheme.ink)
                 .padding(.horizontal, PocketSpacing.xs)
@@ -796,6 +894,50 @@ struct PocketCatalogLibrary: View {
     }
 }
 
+private struct CatalogChipRows: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(subviews, width: proposal.width ?? .infinity).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = arrange(subviews, width: bounds.width).frames
+        for (subview, frame) in zip(subviews, frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(width: frame.width, height: frame.height)
+            )
+        }
+    }
+
+    private func arrange(_ subviews: Subviews, width: CGFloat) -> (size: CGSize, frames: [CGRect]) {
+        let gap = PocketSpacing.xxs
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var contentWidth: CGFloat = 0
+
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width <= width
+                ? ideal
+                : subview.sizeThatFits(ProposedViewSize(width: width, height: nil))
+            if x > 0 && x + size.width > width {
+                x = 0
+                y += rowHeight + gap
+                rowHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width
+            contentWidth = max(contentWidth, x)
+            x += PocketSpacing.xs
+            rowHeight = max(rowHeight, size.height)
+        }
+        return (CGSize(width: contentWidth, height: y + rowHeight), frames)
+    }
+}
+
 private struct CatalogFilterChoice<Value: Hashable>: Identifiable {
     let value: Value
     let name: Text
@@ -819,13 +961,30 @@ private struct CatalogFilterOptionsPage<Value: Hashable>: View {
 
         VStack(spacing: PocketSpacing.xs) {
             if options.count >= 12 {
-                TextField("搜索选项", text: $query)
-                    .textFieldStyle(.plain)
-                    .autocorrectionDisabled()
-                    .padding(.horizontal, PocketSpacing.sm)
-                    .frame(minHeight: 44)
-                    .background(PocketTheme.subtle, in: .rect(cornerRadius: PocketRadius.control))
-                    .padding(.horizontal, PocketSpacing.page)
+                HStack(spacing: PocketSpacing.xs) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                        .accessibilityHidden(true)
+                    TextField("搜索选项", text: $query)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("library-option-search")
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(PocketTheme.secondaryInk)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PocketPressStyle())
+                        .accessibilityLabel("清除搜索")
+                    }
+                }
+                .padding(.leading, PocketSpacing.sm)
+                .padding(.trailing, query.isEmpty ? PocketSpacing.sm : 0)
+                .frame(minHeight: 44)
+                .background(PocketTheme.subtle, in: .rect(cornerRadius: PocketRadius.control))
+                .padding(.horizontal, PocketSpacing.page)
             }
             ScrollView {
                 LazyVStack(spacing: PocketSpacing.xxs) {
@@ -833,12 +992,21 @@ private struct CatalogFilterOptionsPage<Value: Hashable>: View {
                     ForEach(filtered) { option in
                         optionRow(option.name, value: option.value)
                     }
+                    if !search.isEmpty && filtered.isEmpty {
+                        Text("没有匹配的选项")
+                            .font(PocketTypography.metadata)
+                            .foregroundStyle(PocketTheme.secondaryInk)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(PocketSpacing.sm)
+                    }
                 }
                 .padding(.horizontal, PocketSpacing.page)
                 .padding(.vertical, PocketSpacing.xs)
             }
             .scrollDismissesKeyboard(.interactively)
         }
+        .frame(maxWidth: 500)
+        .frame(maxWidth: .infinity)
         .background(PocketTheme.paper.ignoresSafeArea())
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -904,9 +1072,13 @@ struct PocketCatalogTile: View {
     let showsAuthor: Bool
     var presentation: Presentation = .grid
     var isFavorite = false
+    var coverTransitionNamespace: Namespace.ID? = nil
     let onOpen: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var isList: Bool { presentation == .list }
+    private var readingStatus: PocketMangaReadingStatus? { showsAuthor ? manga.currentReadingStatus : nil }
 
     var body: some View {
         Button {
@@ -917,34 +1089,22 @@ struct PocketCatalogTile: View {
                 ? AnyLayout(HStackLayout(alignment: .center, spacing: PocketSpacing.sm))
                 : AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xs))
             layout {
-                PocketCatalogCover(artwork: manga.cover)
-                    .frame(width: isList ? 52 : nil)
+                cover
                     .accessibilityHidden(true)
-                    .overlay(alignment: .bottomTrailing) {
-                        if showsAuthor, !isList, let status = manga.currentReadingStatus, status != .unread {
-                            coverBadge(
-                                status == .inProgress ? "bookmark.fill" : "checkmark",
-                                color: status == .inProgress ? PocketTheme.accent : PocketTheme.secondaryInk
-                            )
-                        }
-                    }
-                    .overlay(alignment: .topTrailing) {
-                        if isFavorite { coverBadge("heart.fill", color: PocketTheme.accent) }
-                    }
+                    .overlay(alignment: .bottomTrailing) { coverMarkers }
 
                 VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
                     Text(manga.title)
                         .font(PocketTypography.mangaTitle)
                         .foregroundStyle(PocketTheme.ink)
-                        .lineLimit(2, reservesSpace: !isList)
-                    if showsAuthor && (!manga.author.isEmpty || !isList) {
-                        Text(manga.author.isEmpty ? " " : manga.author)
+                        .lineLimit(2)
+                    if showsAuthor && !manga.author.isEmpty {
+                        Text(manga.author)
                             .font(PocketTypography.caption)
                             .foregroundStyle(PocketTheme.secondaryInk)
                             .lineLimit(1)
-                            .accessibilityHidden(manga.author.isEmpty)
                     }
-                    if isList, let status = manga.currentReadingStatus {
+                    if isList, let status = readingStatus {
                         Text(status.label)
                             .font(PocketTypography.caption.weight(.medium))
                             .foregroundStyle(status == .inProgress ? PocketTheme.accent : PocketTheme.secondaryInk)
@@ -971,6 +1131,17 @@ struct PocketCatalogTile: View {
         .accessibilityValue(statusDescription)
     }
 
+    @ViewBuilder
+    private var cover: some View {
+        let artwork = PocketCatalogCover(artwork: manga.cover)
+            .frame(width: isList ? 52 : nil)
+        if #available(iOS 18.0, *), let coverTransitionNamespace, !reduceMotion {
+            artwork.matchedTransitionSource(id: manga.id, in: coverTransitionNamespace)
+        } else {
+            artwork
+        }
+    }
+
     private var statusDescription: Text {
         if let status = manga.currentReadingStatus, showsAuthor {
             if isFavorite { return Text("\(Text(status.label))，已收藏") }
@@ -980,14 +1151,29 @@ struct PocketCatalogTile: View {
         return Text(verbatim: "")
     }
 
-    private func coverBadge(_ icon: String, color: Color) -> some View {
-        Image(systemName: icon)
+    @ViewBuilder
+    private var coverMarkers: some View {
+        let status = isList ? nil : readingStatus
+        if isFavorite || status == .inProgress || status == .read {
+            HStack(spacing: PocketSpacing.xxs) {
+                if status == .inProgress {
+                    Image(systemName: "book.fill")
+                        .foregroundStyle(PocketTheme.accent)
+                } else if status == .read {
+                    Image(systemName: "checkmark")
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                }
+                if isFavorite {
+                    Image(systemName: "heart.fill")
+                        .foregroundStyle(PocketTheme.accent)
+                }
+            }
             .font(.caption2.weight(.semibold))
-            .foregroundStyle(color)
             .padding(PocketSpacing.xxs)
             .background(PocketTheme.paper, in: .rect(cornerRadius: PocketRadius.tag))
             .padding(PocketSpacing.xxs)
             .accessibilityHidden(true)
+        }
     }
 }
 
@@ -1000,7 +1186,7 @@ struct PocketCatalogCover: View {
             .overlay { PocketCover(artwork: artwork) }
             .clipShape(.rect(cornerRadius: PocketRadius.cover))
             .overlay { RoundedRectangle(cornerRadius: PocketRadius.cover).strokeBorder(PocketTheme.separator.opacity(0.70)) }
-            .shadow(color: .black.opacity(0.07), radius: 5, y: 2)
+            .shadow(color: PocketTheme.coverShadow, radius: 5, y: 2)
     }
 }
 

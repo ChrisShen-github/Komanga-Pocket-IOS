@@ -156,22 +156,23 @@ private struct PocketCoverPlaceholder: View {
             ZStack {
                 PocketTheme.subtle
                 if kind == .loading {
-                    RoundedRectangle(cornerRadius: PocketRadius.tag)
-                        .fill(PocketTheme.paper.opacity(0.76))
-                        .frame(
-                            width: geometry.size.width * 0.64,
-                            height: geometry.size.height * 0.62
-                        )
-                        .overlay(alignment: .top) {
+                    VStack(alignment: .leading, spacing: geometry.size.width * 0.06) {
+                        RoundedRectangle(cornerRadius: PocketRadius.cover)
+                            .fill(PocketTheme.paper.opacity(0.72))
+                            .frame(height: geometry.size.height * 0.44)
+                        ForEach([0.60, 0.37], id: \.self) { fraction in
                             Capsule()
-                                .fill(PocketTheme.separator)
-                                .frame(width: geometry.size.width * 0.34, height: 2)
-                                .padding(.top, geometry.size.height * 0.11)
+                                .fill(PocketTheme.separator.opacity(0.7))
+                                .frame(width: geometry.size.width * fraction, height: 3)
                         }
+                    }
+                    .frame(width: geometry.size.width * 0.68)
                 } else {
                     Image(systemName: kind == .failed ? "photo.badge.exclamationmark" : "book.closed")
                         .font(.system(size: min(22, geometry.size.width * 0.28), weight: .regular))
                         .foregroundStyle(PocketTheme.quietInk)
+                        .frame(width: min(46, geometry.size.width * 0.56), height: min(46, geometry.size.width * 0.56))
+                        .background(PocketTheme.paper.opacity(0.7), in: .rect(cornerRadius: PocketRadius.tag))
                 }
             }
         }

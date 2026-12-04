@@ -19,14 +19,16 @@ struct PocketCatalogHome: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var availableWidth: CGFloat = 360
 
+    private var hasWideColumn: Bool { availableWidth >= 600 }
+
     var body: some View {
         if showsBrowsing {
             ScrollView {
-                VStack(alignment: .leading, spacing: PocketSpacing.xl) {
+                VStack(alignment: .leading, spacing: hasWideColumn ? PocketSpacing.xxl : PocketSpacing.xl) {
                     masthead
                     catalogContents
                 }
-                .frame(maxWidth: 820, alignment: .leading)
+                .frame(maxWidth: 780, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { geometry in
                     geometry.size.width
                 } action: { width in
@@ -109,7 +111,7 @@ struct PocketCatalogHome: View {
                 coverRow("正在阅读", items: Array(inProgress.dropFirst()))
             }
 
-            coverRow("最近入库", items: recentlyAdded)
+            coverRow("最近入库", items: recentlyAdded, showsDivider: true)
             collectionRow
             recentlyUpdatedSection
 
@@ -121,37 +123,41 @@ struct PocketCatalogHome: View {
 
     private func continuation(_ manga: PocketManga, chapter: PocketChapter) -> some View {
         let stacked = dynamicTypeSize.isAccessibilitySize || availableWidth < 312
+        let coverWidth = min(192, availableWidth * 0.22 + 54)
         let layout = stacked
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.md))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: PocketSpacing.md))
-        let coverWidth = min(158, max(116, availableWidth * 0.39))
-        let panel = RoundedRectangle(cornerRadius: PocketRadius.control)
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.sm))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: hasWideColumn ? PocketSpacing.xl : PocketSpacing.md))
 
         return VStack(alignment: .leading, spacing: PocketSpacing.sm) {
-            sectionHeader("继续阅读", accented: true)
+            HStack(spacing: PocketSpacing.xs) {
+                Capsule()
+                    .fill(PocketTheme.accent)
+                    .frame(width: 3, height: 16)
+                    .accessibilityHidden(true)
+                sectionTitle("继续阅读")
+            }
 
             layout {
                 Button {
-                    PocketFeedback.selection()
-                    onOpen(manga)
+                    open(manga)
                 } label: {
                     cover(manga)
                         .frame(width: coverWidth)
-                        .shadow(color: PocketTheme.ink.opacity(0.10), radius: 6, y: 2)
+                        .shadow(color: .black.opacity(0.16), radius: 6, y: 3)
+                        .padding([.trailing, .bottom], PocketSpacing.xs)
+                        .background {
+                            RoundedRectangle(cornerRadius: PocketRadius.cover)
+                                .fill(PocketTheme.blush)
+                                .padding([.leading, .top], PocketSpacing.xs)
+                        }
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PocketPressStyle())
                 .accessibilityLabel("\(manga.title)详情")
 
                 continuationDetails(manga, chapter: chapter)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: hasWideColumn && !stacked ? 384 : .infinity, alignment: .leading)
             }
-            .padding(PocketSpacing.md)
-            .background {
-                panel.fill(
-                    LinearGradient(colors: [PocketTheme.blush, PocketTheme.paper], startPoint: .leading, endPoint: .trailing)
-                )
-            }
-            .overlay { panel.strokeBorder(PocketTheme.separator.opacity(0.8)).allowsHitTesting(false) }
         }
     }
 
@@ -172,18 +178,20 @@ struct PocketCatalogHome: View {
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
 
             if let page = chapter.currentPage {
-                if chapter.pageCount >= page {
-                    ProgressView(value: Double(page), total: Double(chapter.pageCount))
-                        .tint(PocketTheme.accent)
-                        .accessibilityHidden(true)
-                    Text("第 \(page) 页 / 共 \(chapter.pageCount) 页")
-                        .font(PocketTypography.progress)
-                        .foregroundStyle(PocketTheme.secondaryInk)
-                } else {
-                    Text("第 \(page) 页")
-                        .font(PocketTypography.progress)
-                        .foregroundStyle(PocketTheme.secondaryInk)
+                VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
+                    if chapter.pageCount >= page {
+                        ProgressView(value: Double(page), total: Double(chapter.pageCount))
+                            .tint(PocketTheme.accent)
+                            .accessibilityHidden(true)
+                        Text("第 \(page) 页 / 共 \(chapter.pageCount) 页")
+                    } else {
+                        Text("第 \(page) 页")
+                    }
                 }
+                .font(PocketTypography.progress)
+                .foregroundStyle(PocketTheme.secondaryInk)
+                .frame(maxWidth: hasWideColumn ? 304 : .infinity, alignment: .leading)
+                .padding(.top, PocketSpacing.xxs)
             }
 
             Button {
@@ -192,7 +200,7 @@ struct PocketCatalogHome: View {
             } label: {
                 Label("继续阅读", systemImage: "arrow.right")
             }
-            .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
+            .buttonStyle(PocketPrimaryButtonStyle())
             .padding(.top, PocketSpacing.xxs)
         }
     }
@@ -201,7 +209,7 @@ struct PocketCatalogHome: View {
     private var collectionRow: some View {
         if !collections.isEmpty {
             VStack(alignment: .leading, spacing: PocketSpacing.sm) {
-                sectionHeader("精选专题")
+                sectionTitle("精选专题")
                 ScrollView(.horizontal) {
                     LazyHStack(alignment: .top, spacing: PocketSpacing.sm) {
                         ForEach(collections) { collection in
@@ -244,50 +252,64 @@ struct PocketCatalogHome: View {
         if recentlyUpdated.count > 3 {
             coverRow("最近更新", items: recentlyUpdated)
         } else if !recentlyUpdated.isEmpty {
+            let columnCount = hasWideColumn && recentlyUpdated.count > 1 && !dynamicTypeSize.isAccessibilitySize ? 2 : 1
+            let columns = Array(repeating: GridItem(.flexible(), spacing: PocketSpacing.sm), count: columnCount)
             VStack(alignment: .leading, spacing: PocketSpacing.sm) {
-                sectionHeader("最近更新")
-                VStack(spacing: 0) {
+                sectionTitle("最近更新")
+                LazyVGrid(columns: columns, spacing: PocketSpacing.xs) {
                     ForEach(recentlyUpdated) { item in
-                        Button {
-                            open(item)
-                        } label: {
-                            HStack(spacing: PocketSpacing.sm) {
-                                cover(item)
-                                    .frame(width: 52)
-                                VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
-                                    Text(item.title)
-                                        .font(PocketTypography.mangaTitle)
-                                        .foregroundStyle(PocketTheme.ink)
-                                        .lineLimit(2)
-                                    if !item.author.isEmpty {
-                                        Text(item.author)
-                                            .font(PocketTypography.caption)
-                                            .foregroundStyle(PocketTheme.secondaryInk)
-                                            .lineLimit(1)
-                                    }
-                                }
-                                Spacer(minLength: PocketSpacing.xxs)
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundStyle(PocketTheme.accent)
-                                    .accessibilityHidden(true)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, PocketSpacing.xs)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PocketPressStyle())
-                        PocketCatalogRule()
+                        recentUpdate(item)
                     }
                 }
+                .frame(maxWidth: columnCount == 1 ? 416 : .infinity, alignment: .leading)
             }
         }
     }
 
+    private func recentUpdate(_ item: PocketManga) -> some View {
+        Button {
+            open(item)
+        } label: {
+            HStack(spacing: PocketSpacing.sm) {
+                cover(item)
+                    .frame(width: 60)
+                VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
+                    Text(item.title)
+                        .font(PocketTypography.mangaTitle)
+                        .foregroundStyle(PocketTheme.ink)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                    if !item.author.isEmpty {
+                        Text(item.author)
+                            .font(PocketTypography.caption)
+                            .foregroundStyle(PocketTheme.secondaryInk)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PocketTheme.accent)
+                    .accessibilityHidden(true)
+            }
+            .padding(PocketSpacing.xs)
+            .padding(.trailing, PocketSpacing.xs)
+            .background(PocketTheme.paper, in: RoundedRectangle(cornerRadius: PocketRadius.control))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PocketPressStyle())
+    }
+
     @ViewBuilder
-    private func coverRow(_ title: LocalizedStringKey, items: [PocketManga], opensLibrary: Bool = false) -> some View {
+    private func coverRow(
+        _ title: LocalizedStringKey,
+        items: [PocketManga],
+        opensLibrary: Bool = false,
+        showsDivider: Bool = false
+    ) -> some View {
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: PocketSpacing.sm) {
+                if showsDivider { PocketCatalogRule() }
                 if opensLibrary {
                     HStack(spacing: PocketSpacing.xs) {
                         sectionTitle(title)
@@ -303,7 +325,7 @@ struct PocketCatalogHome: View {
                         .accessibilityLabel("查看全部漫画")
                     }
                 } else {
-                    sectionHeader(title)
+                    sectionTitle(title)
                 }
 
                 ScrollView(.horizontal) {
@@ -333,27 +355,11 @@ struct PocketCatalogHome: View {
     }
 
     private var galleryCoverWidth: CGFloat {
-        let columns: CGFloat
-        if dynamicTypeSize.isAccessibilitySize {
-            columns = availableWidth >= 620 ? 3 : 2
-        } else {
-            columns = availableWidth >= 640 ? 5 : (availableWidth >= 500 ? 4 : 3)
-        }
-        // Leave room for a quarter of the next cover whenever there are more titles.
-        return max(1, (availableWidth - columns * PocketSpacing.sm) / (columns + 0.25))
-    }
-
-    private func sectionHeader(_ title: LocalizedStringKey, accented: Bool = false) -> some View {
-        HStack(spacing: PocketSpacing.sm) {
-            if accented {
-                Capsule()
-                    .fill(PocketTheme.accent)
-                    .frame(width: 3, height: 16)
-                    .accessibilityHidden(true)
-            }
-            sectionTitle(title)
-            PocketCatalogRule()
-        }
+        let compactColumns: CGFloat = dynamicTypeSize.isAccessibilitySize ? 2 : 3
+        let maximumWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 224 : 140
+        // Preserve a partial next cover on the phone and let wider layouts show additional titles.
+        let compactWidth = (availableWidth - compactColumns * PocketSpacing.sm) / (compactColumns + 0.25)
+        return min(maximumWidth, max(1, compactWidth))
     }
 
     private func sectionTitle(_ title: LocalizedStringKey) -> some View {

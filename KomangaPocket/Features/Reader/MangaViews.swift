@@ -8,6 +8,7 @@ struct PocketMangaDetail: View {
     let errorMessage: String?
     let tags: [String]
     let isFavorite: Bool
+    let favoriteFeedbackRevision: Int?
     let onToggleFavorite: (() -> Void)?
     let downloadStatus: ((PocketChapter) -> String?)?
     let downloadActionTitle: ((PocketChapter) -> String?)?
@@ -16,7 +17,9 @@ struct PocketMangaDetail: View {
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var detailWidth: CGFloat = 360
+    @State private var isSynopsisExpanded = false
+
+    private let maxContentWidth: CGFloat = 820
 
     init(
         manga: PocketManga,
@@ -26,6 +29,7 @@ struct PocketMangaDetail: View {
         errorMessage: String?,
         tags: [String] = [],
         isFavorite: Bool = false,
+        favoriteFeedbackRevision: Int? = nil,
         onToggleFavorite: (() -> Void)? = nil,
         downloadStatus: ((PocketChapter) -> String?)? = nil,
         downloadActionTitle: ((PocketChapter) -> String?)? = nil,
@@ -39,6 +43,7 @@ struct PocketMangaDetail: View {
         self.errorMessage = errorMessage
         self.tags = tags
         self.isFavorite = isFavorite
+        self.favoriteFeedbackRevision = favoriteFeedbackRevision
         self.onToggleFavorite = onToggleFavorite
         self.downloadStatus = downloadStatus
         self.downloadActionTitle = downloadActionTitle
@@ -55,37 +60,28 @@ struct PocketMangaDetail: View {
         return chapters.first { !$0.isEPUB && !$0.isRead } ?? chapters.first { !$0.isEPUB }
     }
 
+    private var favoriteFeedbackValue: Int {
+        favoriteFeedbackRevision ?? (isFavorite ? 1 : 0)
+    }
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: PocketSpacing.lg) {
-                overview
-
-                if let nextChapter {
-                    readButton(nextChapter)
+        VStack(spacing: 0) {
+            PocketScrollEdge(edge: .top)
+            GeometryReader { viewport in
+                ScrollView {
+                    detailContent(width: min(maxContentWidth, viewport.size.width - PocketSpacing.page * 2))
                 }
-
-                if !manga.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    PocketMangaSynopsis(summary: manga.summary)
-                }
-
-                if !tags.isEmpty {
-                    tagList
-                }
-
-                chapterList(resumingChapter: nextChapter)
+                .clipped()
+                .accessibilityIdentifier("manga-detail-scroll")
             }
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
-                if width > 0 { detailWidth = width }
-            }
-            .frame(maxWidth: 660)
-            .padding(.horizontal, PocketSpacing.page)
-            .padding(.top, PocketSpacing.sm)
-            .padding(.bottom, PocketSpacing.xl)
-            .frame(maxWidth: .infinity)
+            PocketScrollEdge(edge: .bottom)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PocketTheme.canvas.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+        .toolbarBackground(PocketTheme.canvas, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             if let onToggleFavorite {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -98,9 +94,37 @@ struct PocketMangaDetail: View {
                 }
             }
         }
-        .onChange(of: isFavorite) { _, _ in
+        .onChange(of: favoriteFeedbackValue) { _, _ in
             if onToggleFavorite != nil { PocketFeedback.selection() }
         }
+    }
+
+    private func detailContent(width: CGFloat) -> some View {
+        let resumingChapter = nextChapter
+        let isWide = width >= 580 && !typeSize.isAccessibilitySize
+
+        return VStack(alignment: .leading, spacing: PocketSpacing.lg) {
+            if isWide {
+                wideOverview(width: width, resumingChapter: resumingChapter)
+            } else {
+                compactOverview(width: width)
+
+                if let resumingChapter {
+                    readButton(resumingChapter)
+                }
+                synopsis
+                if !tags.isEmpty {
+                    tagList
+                }
+            }
+
+            chapterList(resumingChapter: resumingChapter)
+        }
+        .frame(maxWidth: maxContentWidth, alignment: .leading)
+        .padding(.horizontal, PocketSpacing.page)
+        .padding(.top, PocketSpacing.sm)
+        .padding(.bottom, PocketSpacing.xxl)
+        .frame(maxWidth: .infinity)
     }
 
     @ViewBuilder
@@ -109,52 +133,21 @@ struct PocketMangaDetail: View {
         if reduceMotion {
             icon
         } else {
-            icon.symbolEffect(.bounce, value: isFavorite)
+            icon.symbolEffect(.bounce, value: favoriteFeedbackValue)
         }
     }
 
-    private var overview: some View {
-        let stacked = detailWidth < 322 || typeSize.isAccessibilitySize
+    private func compactOverview(width: CGFloat) -> some View {
+        let stacked = width < 322 || typeSize.isAccessibilitySize
         let layout = stacked
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.md))
             : AnyLayout(HStackLayout(alignment: .center, spacing: PocketSpacing.md))
-        let coverWidth = min(160, max(140, detailWidth * 0.415))
+        let coverWidth = min(160, max(140, width * 0.415))
         let shape = RoundedRectangle(cornerRadius: PocketRadius.sheet)
 
         return layout {
-            PocketCover(artwork: manga.cover, allowsRetry: true)
-                .frame(width: coverWidth)
-                .overlay {
-                    RoundedRectangle(cornerRadius: PocketRadius.cover)
-                        .strokeBorder(PocketTheme.separator)
-                        .allowsHitTesting(false)
-                }
-                .shadow(color: PocketTheme.ink.opacity(0.09), radius: 8, x: 0, y: 4)
-
-            VStack(alignment: .leading, spacing: PocketSpacing.xs) {
-                if !manga.libraryName.isEmpty || isDemo {
-                    Text(manga.libraryName.isEmpty ? PocketDemoCatalog.libraryName : manga.libraryName)
-                        .font(PocketTypography.caption.weight(.semibold))
-                        .foregroundStyle(PocketTheme.accent)
-                        .padding(.horizontal, PocketSpacing.xs)
-                        .padding(.vertical, PocketSpacing.xxs)
-                        .background(PocketTheme.blush, in: .rect(cornerRadius: PocketRadius.tag))
-                }
-
-                Text(manga.title)
-                    .font(PocketTypography.heroTitle)
-                    .foregroundStyle(PocketTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.isHeader)
-
-                if !manga.author.isEmpty {
-                    Text(manga.author)
-                        .font(PocketTypography.metadata)
-                        .foregroundStyle(PocketTheme.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            cover(width: coverWidth)
+            identity(titleFont: PocketTypography.heroTitle)
         }
         .padding(PocketSpacing.md)
         .background {
@@ -172,6 +165,70 @@ struct PocketMangaDetail: View {
         .overlay {
             shape.strokeBorder(PocketTheme.separator)
                 .allowsHitTesting(false)
+        }
+    }
+
+    private func wideOverview(width: CGFloat, resumingChapter: PocketChapter?) -> some View {
+        HStack(alignment: .top, spacing: PocketSpacing.xl) {
+            cover(width: min(210, max(180, width * 0.27)))
+
+            VStack(alignment: .leading, spacing: PocketSpacing.md) {
+                identity(titleFont: PocketTypography.pageTitle)
+                synopsis
+                if !tags.isEmpty {
+                    tagList
+                }
+                if let resumingChapter {
+                    readButton(resumingChapter)
+                        .frame(maxWidth: 300)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func cover(width: CGFloat) -> some View {
+        PocketCover(artwork: manga.cover, allowsRetry: true)
+            .frame(width: width)
+            .overlay {
+                RoundedRectangle(cornerRadius: PocketRadius.cover)
+                    .strokeBorder(PocketTheme.separator)
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: PocketTheme.coverShadow, radius: 8, x: 0, y: 4)
+    }
+
+    private func identity(titleFont: Font) -> some View {
+        VStack(alignment: .leading, spacing: PocketSpacing.xs) {
+            if !manga.libraryName.isEmpty || isDemo {
+                Text(manga.libraryName.isEmpty ? PocketDemoCatalog.libraryName : manga.libraryName)
+                    .font(PocketTypography.caption.weight(.semibold))
+                    .foregroundStyle(PocketTheme.accent)
+                    .padding(.horizontal, PocketSpacing.xs)
+                    .padding(.vertical, PocketSpacing.xxs)
+                    .background(PocketTheme.blush, in: .rect(cornerRadius: PocketRadius.tag))
+            }
+
+            Text(manga.title)
+                .font(titleFont)
+                .foregroundStyle(PocketTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            if !manga.author.isEmpty {
+                Text(manga.author)
+                    .font(PocketTypography.metadata)
+                    .foregroundStyle(PocketTheme.secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var synopsis: some View {
+        if !manga.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            PocketMangaSynopsis(summary: manga.summary, isExpanded: $isSynopsisExpanded)
         }
     }
 
@@ -281,6 +338,7 @@ struct PocketMangaDetail: View {
             }
             .buttonStyle(PocketPressStyle())
             .disabled(chapter.isEPUB)
+            .accessibilityIdentifier("manga-detail-chapter-\(chapter.id)")
 
             if let title = downloadActionTitle?(chapter), let onDownloadAction {
                 Menu {
@@ -371,11 +429,11 @@ struct PocketMangaDetail: View {
 
 private struct PocketMangaSynopsis: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = false
     @State private var collapsedHeight: CGFloat = 0
     @State private var fullHeight: CGFloat = 0
 
     let summary: String
+    @Binding var isExpanded: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: PocketSpacing.xs) {

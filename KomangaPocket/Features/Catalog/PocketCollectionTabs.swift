@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PocketCollectionTabs: View {
     private enum Tab {
@@ -29,11 +30,12 @@ struct PocketCollectionTabs: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var libraryCoverTransition
     @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var progress = PocketReadingModel()
     @State private var favorites = PocketFavoritesModel()
     @State private var bookmarks = PocketBookmarks()
-    @State private var libraryPresentation = PocketCatalogLibraryState()
+    @State private var libraryPresentation: PocketCatalogLibraryState
     @State private var tab: Tab
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
@@ -73,6 +75,7 @@ struct PocketCollectionTabs: View {
         self.onExitDemo = onExitDemo
         self.onAddServer = onAddServer
         self.onShowDemo = onShowDemo
+        _libraryPresentation = State(initialValue: PocketCatalogLibraryState(remembersLayout: demoScreen == nil))
         let initialTab: Tab = switch demoScreen {
         case .library, .detail: .library
         case .me: .me
@@ -206,7 +209,7 @@ struct PocketCollectionTabs: View {
             NavigationSplitView {
                 List(selection: Binding<Tab?>(get: { tab }, set: { if let value = $0 { tab = value } })) {
                     Text(verbatim: "Komanga Pocket")
-                        .font(.system(.title2, design: .serif, weight: .semibold))
+                        .font(PocketTypography.sidebarTitle)
                         .foregroundStyle(PocketTheme.ink)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6)
@@ -218,6 +221,9 @@ struct PocketCollectionTabs: View {
                     Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
                     Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
                 }
+                .scrollContentBackground(.hidden)
+                .background(PocketTheme.paper)
+                .navigationSplitViewColumnWidth(min: 228, ideal: 252, max: 276)
             } detail: {
                 switch tab {
                 case .home: homeTab
@@ -229,7 +235,7 @@ struct PocketCollectionTabs: View {
         } else {
             if #available(iOS 26.0, *) {
                 compactTabs
-                    .tabBarMinimizeBehavior(reduceMotion ? .never : .onScrollDown)
+                    .tabBarMinimizeBehavior(.never)
             } else {
                 compactTabs
             }
@@ -276,11 +282,26 @@ struct PocketCollectionTabs: View {
         NavigationStack(path: $libraryPath) {
             PocketCatalogLibrary(
                 manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                onRefresh: reload, onOpen: { libraryPath.append($0) }, presentationState: libraryPresentation,
+                onRefresh: reload, onOpen: openLibraryManga, presentationState: libraryPresentation,
                 favoriteFolders: favorites.folders,
+                coverTransitionNamespace: reduceMotion ? nil : libraryCoverTransition,
                 showsBrowsing: showsBrowsing, onAddServer: addServerAction
             )
-            .navigationDestination(for: PocketManga.self, destination: detail)
+            .navigationDestination(for: PocketManga.self, destination: libraryDetail)
+        }
+    }
+
+    private func openLibraryManga(_ manga: PocketManga) {
+        guard libraryPath.isEmpty else { return }
+        libraryPath.append(manga)
+    }
+
+    @ViewBuilder
+    private func libraryDetail(_ manga: PocketManga) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion, demoScreen != .detail {
+            detail(manga).navigationTransition(.zoom(sourceID: manga.id, in: libraryCoverTransition))
+        } else {
+            detail(manga)
         }
     }
 
@@ -375,6 +396,13 @@ struct PocketCollectionTabs: View {
             openReader(manga, chapter, chapters: chapters)
         }
         .toolbar(.hidden, for: .tabBar)
+        .background {
+            if #available(iOS 26.0, *), horizontalSizeClass == .compact {
+                PocketDetailTabBarVisibility()
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func openReader(_ manga: PocketManga, _ chapter: PocketChapter, chapters: [PocketChapter] = []) {
@@ -610,6 +638,40 @@ struct PocketCollectionTabs: View {
     }
 }
 
+@available(iOS 26.0, *)
+private struct PocketDetailTabBarVisibility: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        if controller.viewIfLoaded?.window != nil { controller.hideTabBar() }
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restoreTabBar()
+    }
+
+    final class Controller: UIViewController {
+        private weak var hiddenTabBar: UITabBarController?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hideTabBar()
+        }
+
+        // A scrolling iOS 26 detail can leave the tab bar visible despite the toolbar preference.
+        func hideTabBar() {
+            guard let tabBarController, !tabBarController.isTabBarHidden else { return }
+            hiddenTabBar = tabBarController
+            tabBarController.setTabBarHidden(true, animated: false)
+        }
+
+        func restoreTabBar() {
+            hiddenTabBar?.setTabBarHidden(false, animated: false)
+            hiddenTabBar = nil
+        }
+    }
+}
+
 private struct PocketDetailRoute: View {
     let manga: PocketManga
     let connection: ConnectionModel
@@ -622,13 +684,17 @@ private struct PocketDetailRoute: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showsFavorites = false
+    @State private var favoriteAtPresentation = false
+    @State private var favoriteFeedbackRevision = 0
     @State private var removingDownload: PocketChapter?
 
     var body: some View {
         detailContent
             .task(id: connection.libraries != nil) { await loadChapters() }
             .refreshable { await loadChapters() }
-            .sheet(isPresented: $showsFavorites) { PocketFavoriteFoldersSheet(model: favorites, series: manga) }
+            .sheet(isPresented: $showsFavorites, onDismiss: favoriteSheetDidClose) {
+                PocketFavoriteFoldersSheet(model: favorites, series: manga)
+            }
             .confirmationDialog("删除这份下载？", isPresented: removalPresented, presenting: removingDownload) { chapter in
                 Button("删除下载", role: .destructive) { Task { await connection.downloads.remove(chapter.id) } }
             } message: { chapter in
@@ -648,7 +714,10 @@ private struct PocketDetailRoute: View {
             actionTitle = nil
             download = nil
         } else {
-            toggleFavorite = { showsFavorites = true }
+            toggleFavorite = {
+                favoriteAtPresentation = isFavorite
+                showsFavorites = true
+            }
             status = { chapter in downloadStatus(chapter) }
             actionTitle = { chapter in downloadActionTitle(chapter) }
             download = { chapter in performDownloadAction(chapter) }
@@ -660,13 +729,22 @@ private struct PocketDetailRoute: View {
             isLoading: isLoading,
             errorMessage: errorMessage,
             tags: manga.tags ?? [],
-            isFavorite: favorites.folders.contains { $0.seriesIDs.contains(manga.id) },
+            isFavorite: isFavorite,
+            favoriteFeedbackRevision: favoriteFeedbackRevision,
             onToggleFavorite: toggleFavorite,
             downloadStatus: status,
             downloadActionTitle: actionTitle,
             onDownloadAction: download,
             onRead: { onRead($0, selectedChapters) }
         )
+    }
+
+    private var isFavorite: Bool {
+        favorites.folders.contains { $0.seriesIDs.contains(manga.id) }
+    }
+
+    private func favoriteSheetDidClose() {
+        if isFavorite != favoriteAtPresentation { favoriteFeedbackRevision += 1 }
     }
 
     private var removalPresented: Binding<Bool> {

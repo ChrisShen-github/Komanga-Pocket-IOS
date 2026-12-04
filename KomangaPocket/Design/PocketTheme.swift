@@ -16,6 +16,7 @@ enum PocketTheme {
     static var blush: Color { adaptive(0xF7E4E8, 0x402A34) }
     static var lilac: Color { adaptive(0xEDE8F3, 0x322A3D) }
     static var apricot: Color { adaptive(0xF7E8DB, 0x3B2D27) }
+    static var coverShadow: Color { adaptive(0x583C2F, 0x000000).opacity(0.14) }
     static var errorInk: Color { adaptive(0x9E2821, 0xFFB4A8) }
     static var errorSurface: Color { adaptive(0xF8DDD8, 0x422622) }
     static var readerBackground: Color { adaptive(0x100E10, 0x100E10) }
@@ -55,6 +56,7 @@ enum PocketRadius {
 
 enum PocketTypography {
     static let masthead: Font = .system(.largeTitle, design: .serif, weight: .semibold)
+    static let sidebarTitle: Font = .system(.title2, design: .serif, weight: .semibold)
     static let pageTitle: Font = .largeTitle.weight(.semibold)
     static let sectionTitle: Font = .title2.weight(.semibold)
     static let heroTitle: Font = .title.weight(.semibold)
