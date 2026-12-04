@@ -26,6 +26,7 @@ enum PocketReaderMode: String, CaseIterable, Identifiable, Hashable {
 
 enum PocketReaderFit: String, CaseIterable, Identifiable {
     case automatic
+    case original
     case width
     case height
 
@@ -34,6 +35,7 @@ enum PocketReaderFit: String, CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .automatic: "显示整页"
+        case .original: "原始比例（不放大）"
         case .width: "适应宽度"
         case .height: "适应高度"
         }
@@ -41,14 +43,32 @@ enum PocketReaderFit: String, CaseIterable, Identifiable {
 }
 
 private enum PocketReaderBackground: String, CaseIterable, Identifiable {
+    case black
     case dark
     case light
 
     var id: Self { self }
-    var title: LocalizedStringKey { self == .dark ? "深色" : "浅色" }
-    var scheme: ColorScheme { self == .dark ? .dark : .light }
-    var paper: Color { self == .dark ? PocketTheme.readerBackground : .init(red: 0.98, green: 0.97, blue: 0.93) }
-    var ink: Color { self == .dark ? PocketTheme.readerInk : .init(red: 0.15, green: 0.13, blue: 0.12) }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .black: "纯黑"
+        case .dark: "深灰"
+        case .light: "奶油白"
+        }
+    }
+
+    var scheme: ColorScheme { self == .light ? .light : .dark }
+
+    var paper: Color {
+        switch self {
+        case .black: .black
+        case .dark: PocketTheme.readerBackground
+        case .light: Color(red: 0.98, green: 0.97, blue: 0.93)
+        }
+    }
+
+    var ink: Color { self == .light ? .init(red: 0.15, green: 0.13, blue: 0.12) : PocketTheme.readerInk }
+    var secondaryInk: Color { ink.opacity(0.75) }
 }
 
 struct PocketMangaReader: View {
@@ -67,11 +87,15 @@ struct PocketMangaReader: View {
     let onPageVisible: ((Int) -> Void)?
 
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     private static let modePreferenceKey = "pocket.reader.presentation"
 
     @AppStorage("pocket.reader.presentation") private var storedMode = PocketReaderMode.single.rawValue
     @AppStorage("pocket.reader.fit") private var storedFit = PocketReaderFit.automatic.rawValue
+    @AppStorage("pocket.reader.zoomEnabled") private var allowsZoom = true
     @AppStorage("pocket.reader.background") private var storedBackground = PocketReaderBackground.dark.rawValue
     @AppStorage("pocket.reader.brightness") private var brightness = 1.0
     @AppStorage("pocket.reader.rightToLeft") private var isRightToLeft = true
@@ -111,7 +135,7 @@ struct PocketMangaReader: View {
     private enum PageState {
         case loading
         case ready(PageRequest, [UIImage])
-        case failed(PageRequest)
+        case failed(PageRequest, PocketPageFailure)
     }
 
     init(
@@ -182,13 +206,15 @@ struct PocketMangaReader: View {
         PocketReaderProgressDirection(rawValue: storedProgressDirection) ?? .leftToRight
     }
 
-    private var loadFailed: Bool {
-        guard case .failed(let failedRequest) = pageState else { return false }
-        return failedRequest == request && mode != .vertical
+    private var pageFailure: PocketPageFailure? {
+        guard mode != .vertical, case let .failed(failedRequest, failure) = pageState, failedRequest == request else {
+            return nil
+        }
+        return failure
     }
 
     private var controlsVisible: Bool {
-        controlsRequested || voiceOverEnabled || loadFailed || chapter.pageCount < 1
+        controlsRequested || voiceOverEnabled || pageFailure != nil || chapter.pageCount < 1
     }
 
     private var canMarkComplete: Bool {
@@ -205,6 +231,7 @@ struct PocketMangaReader: View {
 
         ZStack {
             background.paper.ignoresSafeArea()
+                .animation(reduceMotion ? nil : PocketMotion.reveal, value: background)
 
             pageContent(request: currentRequest)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -216,15 +243,7 @@ struct PocketMangaReader: View {
                 // Keep the reader viewport fixed when the status bar changes the safe area.
                 .ignoresSafeArea(.container, edges: .vertical)
         }
-        .overlay {
-            if controlsVisible {
-                VStack(spacing: 0) {
-                    readerHeader
-                    Spacer(minLength: 0)
-                    if chapter.pageCount > 0 { pagingControls }
-                }
-            }
-        }
+        .overlay { readerChrome }
         .preferredColorScheme(background.scheme)
         .statusBarHidden(!controlsVisible)
         .persistentSystemOverlays(controlsVisible ? .visible : .hidden)
@@ -265,6 +284,7 @@ struct PocketMangaReader: View {
         .sheet(isPresented: $settingsPresented) {
             readerSettings
                 .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
         }
         .accessibilityAction(.escape) { leaveChapter(using: onClose) }
     }
@@ -279,6 +299,8 @@ struct PocketMangaReader: View {
             PocketVerticalReader(
                 pageCount: chapter.pageCount,
                 jump: jump,
+                fit: fit,
+                allowsZoom: allowsZoom,
                 ink: background.ink,
                 cachedImage: { imageCache.image(for: $0) },
                 loadImage: loadImage,
@@ -292,6 +314,7 @@ struct PocketMangaReader: View {
                 count: horizontalCount,
                 images: horizontalImages(for: request),
                 fit: fit,
+                allowsZoom: allowsZoom,
                 allowsPageSwipe: turnGesture == .swipe,
                 edgeTapWidth: edgeTapWidth,
                 onTap: handlePageTap,
@@ -303,12 +326,10 @@ struct PocketMangaReader: View {
             .accessibilityIdentifier("manga-reader-page")
             .accessibilityHidden(!ready)
             .overlay {
-                if loadFailed {
-                    PocketPageLoadError(ink: background.ink) { revision += 1 }
+                if let pageFailure {
+                    PocketPageLoadError(failure: pageFailure, ink: background.ink) { revision += 1 }
                 } else if !ready {
-                    ProgressView()
-                        .tint(background.ink)
-                        .accessibilityLabel("正在加载第 \(pageNumber) 页")
+                    PocketReaderPageLoading(number: pageNumber, ink: background.ink)
                         .allowsHitTesting(false)
                 }
             }
@@ -318,30 +339,62 @@ struct PocketMangaReader: View {
         }
     }
 
-    private var readerHeader: some View {
-        HStack(alignment: .center, spacing: 8) {
-            readerButton("关闭阅读器", symbol: "chevron.down") { leaveChapter(using: onClose) }
-                .accessibilityIdentifier("manga-reader-close")
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(mangaTitle)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(chapter.title)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                if let syncStatus, !syncStatus.isEmpty {
-                    Text(syncStatus)
-                        .font(.caption)
-                        .foregroundStyle(background.ink.opacity(0.8))
-                } else if isDemo {
-                    Text("演示漫画")
-                        .font(.caption)
-                        .foregroundStyle(background.ink.opacity(0.8))
-                }
+    private var readerChrome: some View {
+        VStack(spacing: 0) {
+            if controlsVisible {
+                readerHeader
+                    .transition(.opacity.combined(with: .offset(x: 0, y: -6)))
             }
 
             Spacer(minLength: 0)
+
+            if controlsVisible && chapter.pageCount > 0 {
+                pagingControls
+                    .transition(.opacity.combined(with: .offset(x: 0, y: 6)))
+            }
+        }
+        .animation(reduceMotion ? nil : PocketMotion.reveal, value: controlsVisible)
+        .allowsHitTesting(controlsVisible)
+        .accessibilityHidden(!controlsVisible)
+    }
+
+    private var chromePadding: CGFloat { verticalSizeClass == .compact ? PocketSpacing.xxs : PocketSpacing.xs }
+
+    private var chromeSurface: some View { background.paper.opacity(0.96) }
+
+    private var chromeSeparator: some View {
+        Rectangle()
+            .fill(background.ink.opacity(0.13))
+            .frame(height: 1)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var readerHeader: some View {
+        HStack(alignment: .center, spacing: PocketSpacing.xs) {
+            readerButton("关闭阅读器", symbol: "chevron.backward") { leaveChapter(using: onClose) }
+                .accessibilityIdentifier("manga-reader-close")
+
+            VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
+                Text(mangaTitle)
+                    .font(.headline)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .accessibilityAddTraits(.isHeader)
+                Text(chapter.title)
+                    .font(.footnote)
+                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    .foregroundStyle(background.secondaryInk)
+                if let syncStatus, !syncStatus.isEmpty {
+                    Text(syncStatus)
+                        .font(.caption)
+                        .foregroundStyle(background.secondaryInk)
+                } else if isDemo {
+                    Text("演示漫画")
+                        .font(.caption)
+                        .foregroundStyle(background.secondaryInk)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if let onToggleBookmark, visiblePage != nil {
                 let saved = isBookmarked?(bookmarkPage) == true
@@ -354,36 +407,24 @@ struct PocketMangaReader: View {
                 .accessibilityIdentifier("manga-reader-settings")
         }
         .foregroundStyle(background.ink)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(background.paper.opacity(0.94))
+        .padding(.horizontal, PocketSpacing.sm)
+        .padding(.vertical, chromePadding)
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
+        .background { chromeSurface.ignoresSafeArea(.container, edges: .top) }
+        .overlay(alignment: .bottom) { chromeSeparator }
     }
 
     private var pagingControls: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                if let onPreviousChapter {
-                    readerButton("上一章", symbol: "backward.end") { leaveChapter(using: onPreviousChapter) }
-                }
-                Spacer(minLength: 0)
-                if canMarkComplete {
-                    Button(action: markComplete) {
-                        Label("标为已读", systemImage: "checkmark.circle")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("manga-reader-complete")
-                }
-                Spacer(minLength: 0)
-                if let onNextChapter {
-                    readerButton("下一章", symbol: "forward.end") { leaveChapter(using: onNextChapter) }
-                }
-            }
-
-            HStack(spacing: 12) {
+        VStack(spacing: PocketSpacing.xxs) {
+            HStack(spacing: PocketSpacing.xs) {
                 pagingButton(offset: leftOffset, symbol: "chevron.left")
-                VStack(spacing: 3) {
+                VStack(spacing: 0) {
+                    Text(pageProgress)
+                        .font(.callout.monospacedDigit().weight(.semibold))
+                        .multilineTextAlignment(.center)
+                        .accessibilityIdentifier("manga-reader-page-counter")
+
                     if chapter.pageCount > 1 {
                         PocketReaderProgressControl(
                             page: pageNumber, previewPage: progressPreviewPage, pageCount: chapter.pageCount,
@@ -392,19 +433,67 @@ struct PocketMangaReader: View {
                             onCommit: { jump(to: $0) }
                         )
                     }
-
-                    Text(pageProgress)
-                        .font(.callout.monospacedDigit().weight(.semibold))
                 }
                 .frame(maxWidth: .infinity)
                 pagingButton(offset: -leftOffset, symbol: "chevron.right")
             }
+
+            if onPreviousChapter != nil || onNextChapter != nil || canMarkComplete {
+                chapterControls
+            }
         }
         .environment(\.layoutDirection, .leftToRight)
         .foregroundStyle(background.ink)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 7)
-        .background(background.paper.opacity(0.94))
+        .padding(.horizontal, PocketSpacing.md)
+        .padding(.vertical, chromePadding)
+        .frame(maxWidth: 820)
+        .frame(maxWidth: .infinity)
+        .background { chromeSurface.ignoresSafeArea(.container, edges: .bottom) }
+        .overlay(alignment: .top) { chromeSeparator }
+    }
+
+    private var chapterControls: some View {
+        HStack(spacing: PocketSpacing.xs) {
+            if let onPreviousChapter {
+                chapterButton("上一章", symbol: "backward.end", identifier: "manga-reader-previous-chapter") {
+                    leaveChapter(using: onPreviousChapter)
+                }
+            }
+
+            Spacer(minLength: 0)
+
+            if canMarkComplete {
+                chapterButton("标为已读", symbol: "checkmark.circle", identifier: "manga-reader-complete", action: markComplete)
+            }
+
+            Spacer(minLength: 0)
+
+            if let onNextChapter {
+                chapterButton("下一章", symbol: "forward.end", identifier: "manga-reader-next-chapter") {
+                    leaveChapter(using: onNextChapter)
+                }
+            }
+        }
+    }
+
+    private func chapterButton(_ title: LocalizedStringKey, symbol: String, identifier: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if typeSize.isAccessibilitySize || verticalSizeClass == .compact {
+                Label(title, systemImage: symbol)
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            } else {
+                Label(title, systemImage: symbol)
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, PocketSpacing.xs)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(PocketPressStyle(scale: 0.95))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
     }
 
     private var pageProgress: String {
@@ -418,50 +507,59 @@ struct PocketMangaReader: View {
     private var readerSettings: some View {
         NavigationStack {
             Form {
+                Section("阅读方式") {
+                    Picker("阅读模式", selection: $storedMode) {
+                        ForEach(PocketReaderMode.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                    }
+                    .accessibilityIdentifier("reader-pref-mode")
+
+                    Picker("页面适应", selection: $storedFit) {
+                        ForEach(PocketReaderFit.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                    }
+                    .accessibilityIdentifier("reader-pref-fit")
+                }
+
                 Section {
                     Picker("漫画阅读方向", selection: $isRightToLeft) {
                         Text("从右向左").tag(true)
                         Text("从左向右").tag(false)
                     }
+                    .accessibilityIdentifier("reader-pref-reading-direction")
+
                     PocketReaderTurnGestureSettings(isRightToLeft: isRightToLeft)
                 } header: {
                     Text("单页与双页翻页")
+                }
+
+                Section {
+                    Toggle("双指缩放", isOn: $allowsZoom)
+                        .accessibilityIdentifier("reader-pref-zoom")
                 } footer: {
                     Text("点击画面中央可显示或隐藏阅读工具。")
                 }
 
-                Section("进度与加载") {
+                Section("外观与进度") {
+                    Picker("页面背景", selection: $storedBackground) {
+                        ForEach(PocketReaderBackground.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
+                    }
+                    .accessibilityIdentifier("reader-pref-background")
+
+                    brightnessSetting
+
                     Picker("进度条页码增大方向", selection: $storedProgressDirection) {
                         Text("从左向右递增").tag(PocketReaderProgressDirection.leftToRight.rawValue)
                         Text("从右向左递增").tag(PocketReaderProgressDirection.rightToLeft.rawValue)
                     }
                     .accessibilityIdentifier("reader-pref-progress-direction")
+                }
+
+                Section("加载") {
                     Picker("提前加载", selection: $readAheadPages) {
                         ForEach(PocketReadAhead.allCases, id: \.rawValue) { option in
                             Text(option.rawValue == 0 ? "关闭" : "\(option.rawValue) 页").tag(option.rawValue)
                         }
                     }
                     .accessibilityIdentifier("reader-pref-read-ahead")
-                }
-
-                Section("显示") {
-                    Picker("阅读模式", selection: $storedMode) {
-                        ForEach(PocketReaderMode.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                    }
-                    if mode != .vertical {
-                        Picker("页面适应", selection: $storedFit) {
-                            ForEach(PocketReaderFit.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                        }
-                    }
-                    Picker("页面背景", selection: $storedBackground) {
-                        ForEach(PocketReaderBackground.allCases) { choice in Text(choice.title).tag(choice.rawValue) }
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("页图亮度")
-                        Slider(value: $brightness, in: 0.35...1) {
-                            Text("页图亮度")
-                        }
-                    }
                 }
 
                 if let isBookmarked, chapter.pageCount > 0 {
@@ -480,14 +578,43 @@ struct PocketMangaReader: View {
                     }
                 }
             }
+            .pickerStyle(.menu)
+            .scrollContentBackground(.hidden)
+            .background(PocketTheme.canvas)
             .tint(PocketTheme.accent)
             .navigationTitle("阅读设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { settingsPresented = false }
+                        .accessibilityIdentifier("reader-settings-done")
                 }
             }
+        }
+    }
+
+    private var brightnessSetting: some View {
+        let percent = Int((brightness * 100).rounded())
+
+        return VStack(alignment: .leading, spacing: PocketSpacing.xs) {
+            HStack {
+                Text("页图亮度")
+                Spacer(minLength: PocketSpacing.xs)
+                Text("\(percent)%")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(PocketTheme.secondaryInk)
+            }
+            .accessibilityHidden(true)
+
+            Slider(value: $brightness, in: 0.35...1) {
+                Text("页图亮度")
+            } minimumValueLabel: {
+                Image(systemName: "sun.min").accessibilityHidden(true)
+            } maximumValueLabel: {
+                Image(systemName: "sun.max").accessibilityHidden(true)
+            }
+            .accessibilityValue("\(percent)%")
+            .accessibilityIdentifier("reader-pref-brightness")
         }
     }
 
@@ -498,16 +625,34 @@ struct PocketMangaReader: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PocketPressStyle(scale: 0.95))
         .accessibilityLabel(label)
     }
 
     private func pagingButton(offset: Int, symbol: String) -> some View {
         let target = pageTurnTarget(offset)
         let available = (1...max(1, chapter.pageCount)).contains(target)
-        return readerButton(offset < 0 ? "上一页" : "下一页", symbol: symbol) { jump(to: target) }
-            .disabled(!available)
-            .opacity(available ? 1 : 0.35)
+        let title: LocalizedStringKey = offset < 0 ? "上一页" : "下一页"
+
+        return Button {
+            jump(to: target)
+        } label: {
+            VStack(spacing: PocketSpacing.xxs) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.semibold))
+                if !typeSize.isAccessibilitySize && verticalSizeClass != .compact {
+                    Text(title)
+                        .font(.caption2.weight(.medium))
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PocketPressStyle(scale: 0.95))
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(offset < 0 ? "manga-reader-previous-page" : "manga-reader-next-page")
+        .disabled(!available)
+        .opacity(available ? 1 : 0.48)
     }
 
     private func pageAccessibilityLabel(for pages: [Int]) -> String {
@@ -679,7 +824,7 @@ struct PocketMangaReader: View {
             pageState = .ready(requested, images)
         } catch {
             guard !isClosing, !Task.isCancelled, request == requested else { return }
-            pageState = .failed(requested)
+            pageState = .failed(requested, PocketPageFailure(error: error))
         }
     }
 

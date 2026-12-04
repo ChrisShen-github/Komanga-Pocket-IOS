@@ -19,7 +19,7 @@ enum PocketTheme {
     static var coverShadow: Color { adaptive(0x583C2F, 0x000000).opacity(0.14) }
     static var errorInk: Color { adaptive(0x9E2821, 0xFFB4A8) }
     static var errorSurface: Color { adaptive(0xF8DDD8, 0x422622) }
-    static var readerBackground: Color { adaptive(0x100E10, 0x100E10) }
+    static var readerBackground: Color { adaptive(0x1F1C1F, 0x1F1C1F) }
     static var readerInk: Color { adaptive(0xFAF1ED, 0xFAF1ED) }
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {

@@ -269,18 +269,23 @@ struct PocketCollectionTabs: View {
 
     private var compactTabs: some View {
         TabView(selection: $tab) {
-            homeTab
-                .toolbarBackground(PocketTheme.paper, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
+            compactTabBackground(homeTab)
                 .tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
-            libraryTab
-                .toolbarBackground(PocketTheme.paper, for: .tabBar)
-                .toolbarBackground(.visible, for: .tabBar)
+            compactTabBackground(libraryTab)
                 .tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
-            accountTab
+            compactTabBackground(accountTab)
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
+        }
+    }
+
+    @ViewBuilder
+    private func compactTabBackground<Content: View>(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.toolbarBackgroundVisibility(.hidden, for: .tabBar)
+        } else {
+            content
                 .toolbarBackground(PocketTheme.paper, for: .tabBar)
                 .toolbarBackground(.visible, for: .tabBar)
-                .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
         }
     }
 

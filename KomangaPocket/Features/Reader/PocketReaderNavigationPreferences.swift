@@ -116,6 +116,7 @@ struct PocketReaderProgressControl: View {
     let onPreview: (Int?) -> Void
     let onCommit: (Int) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var isTracking = false
 
     private let thumbRadius: CGFloat = 9
@@ -124,15 +125,15 @@ struct PocketReaderProgressControl: View {
     var body: some View {
         GeometryReader { geometry in
             let trackWidth = max(1, geometry.size.width - thumbRadius * 2)
-            let fraction = CGFloat(displayPage - 1) / CGFloat(pageCount - 1)
+            let fraction = CGFloat(displayPage - 1) / CGFloat(max(1, pageCount - 1))
             let thumbX = thumbRadius + trackWidth * direction.position(for: fraction)
             let filled = trackWidth * fraction
             let fillStart = direction == .leftToRight ? thumbRadius : thumbX
 
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(ink.opacity(0.23))
-                    .frame(width: trackWidth, height: 4)
+                    .fill(ink.opacity(0.25))
+                    .frame(width: trackWidth, height: 3)
                     .offset(x: thumbRadius)
                 if filled > 0 {
                     Capsule()
@@ -142,6 +143,9 @@ struct PocketReaderProgressControl: View {
                 }
                 Circle()
                     .fill(ink)
+                    .frame(width: 13, height: 13)
+                    .scaleEffect(isTracking && !reduceMotion ? 1.25 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: isTracking)
                     .frame(width: thumbRadius * 2, height: thumbRadius * 2)
                     .offset(x: thumbX - thumbRadius)
             }

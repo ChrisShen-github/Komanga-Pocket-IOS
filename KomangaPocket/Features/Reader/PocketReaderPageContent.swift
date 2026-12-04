@@ -90,17 +90,71 @@ struct PocketReaderJump: Equatable {
     let revision: Int
 }
 
+enum PocketPageFailure {
+    case unavailable, invalidImage, offline, timedOut, forbidden, other
+
+    init(error: Error) {
+        if error is PocketReaderImageError {
+            self = .invalidImage
+            return
+        }
+        switch error as? KomgaConnectionError {
+        case .pageUnavailable: self = .unavailable
+        case .networkUnavailable: self = .offline
+        case .timeout: self = .timedOut
+        case .pageForbidden: self = .forbidden
+        default: self = .other
+        }
+    }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .unavailable: "此页已不可用"
+        case .invalidImage: "无法显示此页图片"
+        case .offline: "网络已断开，此页不在离线缓存中"
+        case .timedOut: "加载超时"
+        case .forbidden: "没有读取此页的权限"
+        case .other: "这一页加载失败"
+        }
+    }
+
+    var canRetry: Bool {
+        switch self {
+        case .unavailable, .forbidden: false
+        default: true
+        }
+    }
+}
+
+struct PocketReaderPageLoading: View {
+    let number: Int
+    let ink: Color
+
+    var body: some View {
+        ProgressView()
+            .tint(ink.opacity(0.65))
+            .accessibilityLabel("正在加载第 \(number) 页")
+            .accessibilityIdentifier("manga-reader-page-loading")
+            .allowsHitTesting(false)
+    }
+}
+
 struct PocketPageLoadError: View {
+    let failure: PocketPageFailure
     let ink: Color
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 13) {
-            Text("这一页加载失败").font(.headline)
-            Button("重试", action: retry)
-                .buttonStyle(.bordered)
-                .tint(ink)
-                .controlSize(.large)
+            Text(failure.title)
+                .font(.callout.weight(.medium))
+                .accessibilityIdentifier("manga-reader-page-error")
+            if failure.canRetry {
+                Button("重试", action: retry)
+                    .buttonStyle(.bordered)
+                    .tint(ink)
+                    .controlSize(.large)
+            }
         }
         .foregroundStyle(ink)
         .multilineTextAlignment(.center)
@@ -111,6 +165,8 @@ struct PocketPageLoadError: View {
 struct PocketVerticalReader: View {
     let pageCount: Int
     let jump: PocketReaderJump
+    let fit: PocketReaderFit
+    let allowsZoom: Bool
     let ink: Color
     let cachedImage: @MainActor (Int) -> UIImage?
     let loadImage: @MainActor (Int) async throws -> UIImage
@@ -118,10 +174,10 @@ struct PocketVerticalReader: View {
     let onVisible: (Int?) -> Void
 
     @Namespace private var coordinateSpace
-    @State private var position: Int?
     @State private var loadCenter: Int
     @State private var visiblePage: Int?
     @State private var awaitingJump: Int?
+    @State private var jumpInViewport = false
     @State private var zoomScale: CGFloat = 1
     @State private var pan: CGFloat = 0
     @GestureState private var currentZoom: CGFloat = 1
@@ -130,6 +186,8 @@ struct PocketVerticalReader: View {
     init(
         pageCount: Int,
         jump: PocketReaderJump,
+        fit: PocketReaderFit,
+        allowsZoom: Bool,
         ink: Color,
         cachedImage: @escaping @MainActor (Int) -> UIImage?,
         loadImage: @escaping @MainActor (Int) async throws -> UIImage,
@@ -138,12 +196,13 @@ struct PocketVerticalReader: View {
     ) {
         self.pageCount = pageCount
         self.jump = jump
+        self.fit = fit
+        self.allowsZoom = allowsZoom
         self.ink = ink
         self.cachedImage = cachedImage
         self.loadImage = loadImage
         self.onTap = onTap
         self.onVisible = onVisible
-        _position = State(initialValue: jump.page)
         _loadCenter = State(initialValue: jump.page)
         _awaitingJump = State(initialValue: jump.page)
     }
@@ -153,9 +212,6 @@ struct PocketVerticalReader: View {
             let width = max(1, viewport.size.width)
             let height = viewport.size.height
             let scale = min(max(zoomScale * currentZoom, 1), 3)
-            let imageWidth = width * scale
-            let panLimit = (imageWidth - width) / 2
-            let offset = min(max(pan + currentPan, -panLimit), panLimit)
 
             ScrollViewReader { reader in
                 ScrollView(.vertical) {
@@ -164,8 +220,10 @@ struct PocketVerticalReader: View {
                             PocketVerticalPage(
                                 number: number,
                                 viewportWidth: width,
-                                imageWidth: imageWidth,
-                                horizontalOffset: offset,
+                                viewportHeight: height,
+                                fit: fit,
+                                zoom: scale,
+                                pan: pan + currentPan,
                                 shouldLoad: abs(number - loadCenter) <= 2,
                                 coordinateSpace: coordinateSpace,
                                 ink: ink,
@@ -176,23 +234,39 @@ struct PocketVerticalReader: View {
                             .id(number)
                         }
                     }
-                    .scrollTargetLayout()
                 }
                 .coordinateSpace(name: coordinateSpace)
-                .scrollPosition(id: $position, anchor: .top)
-                .simultaneousGesture(zoomGesture)
+                .simultaneousGesture(zoomGesture, including: allowsZoom ? .all : .subviews)
                 .simultaneousGesture(panGesture(pageWidth: width))
-                .onChange(of: jump, initial: true) { _, destination in
-                    loadCenter = destination.page
-                    awaitingJump = destination.page
+                .onChange(of: allowsZoom) { _, enabled in
+                    if !enabled {
+                        zoomScale = 1
+                        pan = 0
+                    }
+                }
+                .task(id: jump) {
+                    let destination = jump.page
+                    loadCenter = destination
+                    awaitingJump = destination
+                    jumpInViewport = false
                     visiblePage = nil
-                    position = destination.page
-                    reader.scrollTo(destination.page, anchor: .top)
+                    await Task.yield()
+                    // The lazy stack can finish its first layout after the initial scroll request.
+                    for delay in [Duration.zero, .milliseconds(100), .milliseconds(220)] {
+                        if delay > .zero { try? await Task.sleep(for: delay) }
+                        guard !Task.isCancelled, awaitingJump == destination, !jumpInViewport else { return }
+                        reader.scrollTo(destination, anchor: .top)
+                    }
                 }
                 .onPreferenceChange(PocketVerticalLocations.self) { locations in
                     Task { @MainActor in
                         updateVisiblePage(locations, viewportHeight: height)
                     }
+                }
+            }
+            .overlay {
+                if let awaitingJump, !jumpInViewport {
+                    PocketReaderPageLoading(number: awaitingJump, ink: ink)
                 }
             }
         }
@@ -232,6 +306,7 @@ struct PocketVerticalReader: View {
             location.frame.maxY > 0 && location.frame.minY < viewportHeight
         }
         if let awaitingJump {
+            jumpInViewport = visible[awaitingJump] != nil
             guard visible[awaitingJump]?.isReady == true else { return }
             self.awaitingJump = nil
             updateVisible(awaitingJump)
@@ -273,8 +348,10 @@ private struct PocketVerticalLocations: PreferenceKey {
 private struct PocketVerticalPage: View {
     let number: Int
     let viewportWidth: CGFloat
-    let imageWidth: CGFloat
-    let horizontalOffset: CGFloat
+    let viewportHeight: CGFloat
+    let fit: PocketReaderFit
+    let zoom: CGFloat
+    let pan: CGFloat
     let shouldLoad: Bool
     let coordinateSpace: Namespace.ID
     let ink: Color
@@ -284,7 +361,8 @@ private struct PocketVerticalPage: View {
 
     @State private var image: UIImage?
     @State private var aspectRatio: CGFloat = 0.69
-    @State private var failed = false
+    @State private var sourceWidth: CGFloat?
+    @State private var failure: PocketPageFailure?
     @State private var retry = 0
 
     private struct LoadRequest: Hashable {
@@ -295,6 +373,9 @@ private struct PocketVerticalPage: View {
     var body: some View {
         let displayed = shouldLoad ? image ?? cachedImage(number) : nil
         let displayedAspectRatio = displayed.map { max(0.04, $0.size.width / max(1, $0.size.height)) } ?? aspectRatio
+        let imageWidth = fittedWidth(for: displayedAspectRatio, sourceWidth: displayed?.size.width ?? sourceWidth) * zoom
+        let panLimit = max(0, (imageWidth - viewportWidth) / 2)
+        let horizontalOffset = min(max(pan, -panLimit), panLimit)
         ZStack {
             if let displayed {
                 Image(uiImage: displayed)
@@ -305,12 +386,10 @@ private struct PocketVerticalPage: View {
                     .frame(width: viewportWidth)
                     .accessibilityLabel("第 \(number) 页漫画")
                     .accessibilityIdentifier("manga-reader-vertical-page-\(number)")
-            } else if failed {
-                PocketPageLoadError(ink: ink) { retry += 1 }
+            } else if shouldLoad, let failure {
+                PocketPageLoadError(failure: failure, ink: ink) { retry += 1 }
             } else if shouldLoad {
-                ProgressView()
-                    .tint(ink)
-                    .accessibilityLabel("正在加载第 \(number) 页")
+                PocketReaderPageLoading(number: number, ink: ink)
             }
         }
         .frame(width: viewportWidth, height: max(120, imageWidth / displayedAspectRatio))
@@ -333,15 +412,24 @@ private struct PocketVerticalPage: View {
                 return
             }
             guard image == nil else { return }
-            failed = false
+            failure = nil
             do {
                 let loaded = try await loadImage(number)
                 try Task.checkCancellation()
                 if loaded.size.height > 0 { aspectRatio = max(0.04, loaded.size.width / loaded.size.height) }
+                sourceWidth = loaded.size.width
                 image = loaded
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { failure = PocketPageFailure(error: error) }
             }
+        }
+    }
+
+    private func fittedWidth(for aspect: CGFloat, sourceWidth: CGFloat?) -> CGFloat {
+        switch fit {
+        case .automatic, .width: viewportWidth
+        case .height: min(viewportWidth, max(1, viewportHeight * aspect))
+        case .original: min(viewportWidth, sourceWidth ?? viewportWidth)
         }
     }
 }
@@ -364,6 +452,7 @@ struct PocketHorizontalReader: UIViewRepresentable {
     let count: Int
     let images: [Int: [UIImage]]
     let fit: PocketReaderFit
+    let allowsZoom: Bool
     let allowsPageSwipe: Bool
     let edgeTapWidth: PocketReaderTapWidth
     let onTap: (PocketPageTapRegion) -> Void
@@ -377,6 +466,7 @@ struct PocketHorizontalReader: UIViewRepresentable {
         scrollView.onTap = onTap
         scrollView.onSelect = onSelect
         scrollView.edgeTapWidth = edgeTapWidth
+        scrollView.allowsZoom = allowsZoom
         scrollView.update(
             index: index, count: count, images: images, fit: fit, allowsPageSwipe: allowsPageSwipe
         )
@@ -387,6 +477,12 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     var onTap: ((PocketPageTapRegion) -> Void)?
     var onSelect: ((Int, [UIImage]) -> Void)?
     var edgeTapWidth = PocketReaderTapWidth.narrow
+    var allowsZoom = true {
+        didSet {
+            guard oldValue != allowsZoom else { return }
+            for tile in tiles.values { tile.setZoomEnabled(allowsZoom) }
+        }
+    }
 
     private var selectedIndex = 0
     private var pageCount = 0
@@ -496,6 +592,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
                 tile = existing
             } else {
                 tile = reusableTiles.popLast() ?? PocketZoomingScrollView(frame: .zero)
+                tile.setZoomEnabled(allowsZoom)
                 tiles[index] = tile
                 addSubview(tile)
             }
@@ -606,6 +703,11 @@ private final class PocketZoomingScrollView: UIScrollView, UIScrollViewDelegate 
         restoreFocus(nil)
     }
 
+    func setZoomEnabled(_ enabled: Bool) {
+        pinchGestureRecognizer?.isEnabled = enabled
+        if !enabled { resetZoom() }
+    }
+
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer {
             let velocity = panGestureRecognizer.velocity(in: self)
@@ -619,7 +721,9 @@ private final class PocketZoomingScrollView: UIScrollView, UIScrollViewDelegate 
 
     private func fittedLayout(viewport: CGSize) -> (widths: [CGFloat], size: CGSize)? {
         guard let height = images.map(\.size.height).max(), height > 0 else { return nil }
-        let widths = images.map { $0.size.width / max(1, $0.size.height) * height }
+        let widths = fit == .original
+            ? images.map(\.size.width)
+            : images.map { $0.size.width / max(1, $0.size.height) * height }
         let width = widths.reduce(0, +)
         guard width > 0 else { return nil }
 
@@ -628,6 +732,7 @@ private final class PocketZoomingScrollView: UIScrollView, UIScrollViewDelegate 
         case .automatic: scale = min(viewport.width / width, viewport.height / height)
         case .width: scale = viewport.width / width
         case .height: scale = viewport.height / height
+        case .original: scale = min(1, viewport.width / width, viewport.height / height)
         }
         return (widths.map { $0 * scale }, CGSize(width: width * scale, height: height * scale))
     }
