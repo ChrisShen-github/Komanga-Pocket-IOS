@@ -517,6 +517,14 @@ struct PocketHorizontalReader: UIViewRepresentable {
 }
 
 final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
+    private struct PageSettle {
+        let start: CGPoint
+        let end: CGPoint
+        let startedAt: CFTimeInterval
+    }
+
+    private static let settleDuration: CFTimeInterval = 0.18
+
     var onTap: ((PocketPageTapRegion) -> Void)?
     var onSelect: ((Int, [UIImage]) -> Void)?
     var onPagingActivityChanged: ((Bool) -> Void)?
@@ -538,12 +546,16 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     private var viewport = CGSize.zero
     private var needsAlignment = true
     private var aligning = false
+    private var dragStartIndex = 0
+    private var snapOffset: CGPoint?
+    private var pageSettle: PageSettle?
+    private var settleDisplayLink: CADisplayLink?
     private let pageTap = UITapGestureRecognizer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = self
-        isPagingEnabled = true
+        decelerationRate = .fast
         isDirectionalLockEnabled = true
         semanticContentAttribute = .forceLeftToRight
         showsVerticalScrollIndicator = false
@@ -558,6 +570,14 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil {
+            snapOffset = nil
+            stopPageSettle()
+        }
+    }
 
     func update(index: Int, count: Int, images: [Int: [UIImage]], fit: PocketReaderFit, allowsPageSwipe: Bool) {
         if pageCount != count || selectedIndex != index {
@@ -586,11 +606,16 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         viewport = bounds.size
         needsAlignment = false
 
+        let interruptedSnap = snapOffset != nil
+        snapOffset = nil
         aligning = true
+        stopPageSettle()
+        if isDragging { dragStartIndex = selectedIndex }
         contentSize = CGSize(width: viewport.width * CGFloat(pageCount), height: viewport.height)
         layoutTiles(around: selectedIndex)
         setContentOffset(CGPoint(x: viewport.width * CGFloat(selectedIndex), y: 0), animated: false)
         aligning = false
+        if interruptedSnap && !isDragging { onPagingActivityChanged?(false) }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -609,16 +634,91 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        snapOffset = nil
+        stopPageSettle()
+        dragStartIndex = nearestIndex
         onPagingActivityChanged?(true)
     }
 
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint,
+                                  targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard viewport.width > 0, pageCount > 1 else { return }
+        let width = viewport.width
+        let firstIndex = max(0, dragStartIndex - 1)
+        let lastIndex = min(pageCount - 1, dragStartIndex + 1)
+        let predictedPage = (targetContentOffset.pointee.x / width).rounded()
+        var targetIndex = Int(min(max(predictedPage, CGFloat(firstIndex)), CGFloat(lastIndex)))
+
+        let dragFraction = contentOffset.x / width - CGFloat(dragStartIndex)
+        if targetIndex == dragStartIndex, abs(dragFraction) >= 0.08, abs(velocity.x) >= 0.35,
+           dragFraction.sign == velocity.x.sign {
+            targetIndex = velocity.x > 0 ? lastIndex : firstIndex
+        }
+
+        snapOffset = CGPoint(x: CGFloat(targetIndex) * width, y: contentOffset.y)
+        // UIKit owns the drag. Use the same short settle for each adjacent page after release.
+        targetContentOffset.pointee = contentOffset
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        guard !decelerate else { return }
-        reportSelection()
-        onPagingActivityChanged?(false)
+        guard let snapOffset else {
+            if !decelerate { finishPaging() }
+            return
+        }
+        // The pan recognizer can still report dragging inside this callback.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.snapOffset == snapOffset, !self.isDragging else { return }
+            if self.isDecelerating {
+                if #available(iOS 17.4, *) {
+                    self.stopScrollingAndZooming()
+                } else {
+                    self.setContentOffset(self.contentOffset, animated: false)
+                }
+            }
+            self.settlePage()
+        }
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        settlePage()
+    }
+
+    private func settlePage() {
+        guard !isDragging, settleDisplayLink == nil else { return }
+        guard let snapOffset, abs(contentOffset.x - snapOffset.x) > 0.5 else {
+            finishPaging()
+            return
+        }
+        if UIAccessibility.isReduceMotionEnabled {
+            setContentOffset(snapOffset, animated: false)
+            finishPaging()
+            return
+        }
+        pageSettle = PageSettle(start: contentOffset, end: snapOffset, startedAt: CACurrentMediaTime())
+        let link = CADisplayLink(target: self, selector: #selector(advancePageSettle(_:)))
+        settleDisplayLink = link
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func advancePageSettle(_ link: CADisplayLink) {
+        guard let pageSettle else { return }
+        let progress = min(max((link.targetTimestamp - pageSettle.startedAt) / Self.settleDuration, 0), 1)
+        let remaining = CGFloat(1 - progress)
+        let easedProgress = 1 - remaining * remaining * remaining
+        let x = pageSettle.start.x + (pageSettle.end.x - pageSettle.start.x) * easedProgress
+        setContentOffset(CGPoint(x: x, y: pageSettle.end.y), animated: false)
+        if progress == 1 { finishPaging() }
+    }
+
+    private func stopPageSettle() {
+        settleDisplayLink?.invalidate()
+        settleDisplayLink = nil
+        pageSettle = nil
+    }
+
+    private func finishPaging() {
+        stopPageSettle()
+        snapOffset = nil
         reportSelection()
         onPagingActivityChanged?(false)
     }
@@ -665,7 +765,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func tappedPage(_ tap: UITapGestureRecognizer) {
-        guard tap.state == .ended, !isDragging, !isDecelerating, bounds.width > 0 else { return }
+        guard tap.state == .ended, !isDragging, !isDecelerating, snapOffset == nil, bounds.width > 0 else { return }
         let region = PocketPageTapRegion.region(
             at: tap.location(in: self).x - bounds.minX, width: bounds.width, edgeWidth: edgeTapWidth
         )
