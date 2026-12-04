@@ -28,10 +28,12 @@ struct PocketCollectionTabs: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var progress = PocketReadingModel()
     @State private var favorites = PocketFavoritesModel()
     @State private var bookmarks = PocketBookmarks()
+    @State private var libraryPresentation = PocketCatalogLibraryState()
     @State private var tab: Tab
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
@@ -225,11 +227,29 @@ struct PocketCollectionTabs: View {
             }
             .navigationSplitViewStyle(.balanced)
         } else {
-            TabView(selection: $tab) {
-                homeTab.tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
-                libraryTab.tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
-                accountTab.tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
+            if #available(iOS 26.0, *) {
+                compactTabs
+                    .tabBarMinimizeBehavior(reduceMotion ? .never : .onScrollDown)
+            } else {
+                compactTabs
             }
+        }
+    }
+
+    private var compactTabs: some View {
+        TabView(selection: $tab) {
+            homeTab
+                .toolbarBackground(PocketTheme.paper, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+                .tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
+            libraryTab
+                .toolbarBackground(PocketTheme.paper, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+                .tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
+            accountTab
+                .toolbarBackground(PocketTheme.paper, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
         }
     }
 
@@ -256,7 +276,8 @@ struct PocketCollectionTabs: View {
         NavigationStack(path: $libraryPath) {
             PocketCatalogLibrary(
                 manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                onRefresh: reload, onOpen: { libraryPath.append($0) }, favoriteFolders: favorites.folders,
+                onRefresh: reload, onOpen: { libraryPath.append($0) }, presentationState: libraryPresentation,
+                favoriteFolders: favorites.folders,
                 showsBrowsing: showsBrowsing, onAddServer: addServerAction
             )
             .navigationDestination(for: PocketManga.self, destination: detail)

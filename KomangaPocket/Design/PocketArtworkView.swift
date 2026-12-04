@@ -27,22 +27,24 @@ extension EnvironmentValues {
 
 struct PocketCover: View {
     let artwork: PocketArtwork?
+    var allowsRetry = false
+    var showLoadFeedback = true
 
     var body: some View {
-        RoundedRectangle(cornerRadius: 6)
+        RoundedRectangle(cornerRadius: PocketRadius.cover)
             .fill(PocketTheme.subtle)
             .aspectRatio(2.0 / 3.0, contentMode: .fit)
             .overlay {
                 if let artwork {
-                    PocketArtworkView(artwork: artwork)
+                    PocketArtworkView(
+                        artwork: artwork, showsCoverFeedback: showLoadFeedback, allowsRetry: allowsRetry
+                    )
                 } else {
-                    Image(systemName: "book.closed")
-                        .foregroundStyle(PocketTheme.quietInk)
-                        .accessibilityHidden(true)
+                    PocketCoverPlaceholder(kind: .empty)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-            .accessibilityHidden(true)
+            .clipShape(RoundedRectangle(cornerRadius: PocketRadius.cover))
+            .accessibilityHidden(!allowsRetry)
     }
 }
 
@@ -53,22 +55,49 @@ struct PocketArtworkView: View {
         let revision: Int
     }
 
+    private struct CoverFailure {
+        let seriesID: String
+        let canRetry: Bool
+    }
+
     let artwork: PocketArtwork
     var contentMode: ContentMode = .fit
+    var showsCoverFeedback = false
+    var allowsRetry = false
 
     @Environment(\.pocketCoverLoader) private var coverLoader
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loadedCover: (seriesID: String, image: UIImage)?
+    @State private var coverFailure: CoverFailure?
     @State private var coverRevision = 0
 
     var body: some View {
-        Group {
+        ZStack {
             if let bitmap {
                 Image(uiImage: bitmap)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
+                    .accessibilityHidden(true)
+                    .transition(reduceMotion ? .identity : .opacity)
+            } else if showsCoverFeedback, case .coverReference(let id) = artwork {
+                if let coverFailure, coverFailure.seriesID == id {
+                    if allowsRetry && coverFailure.canRetry && coverLoader?.allowsNetwork == true {
+                        Button {
+                            self.coverFailure = nil
+                            coverRevision += 1
+                        } label: {
+                            PocketCoverPlaceholder(kind: .failed)
+                        }
+                        .buttonStyle(PocketPressStyle())
+                        .accessibilityLabel("重试封面")
+                    } else {
+                        PocketCoverPlaceholder(kind: .failed)
+                    }
+                } else {
+                    PocketCoverPlaceholder(kind: .loading)
+                }
             } else {
-                Image(systemName: "photo")
-                    .foregroundStyle(PocketTheme.quietInk)
+                PocketCoverPlaceholder(kind: .empty)
             }
         }
         .task(id: CoverRequest(
@@ -94,9 +123,59 @@ struct PocketArtworkView: View {
     private func fetchCover() async {
         guard case .coverReference(let id) = artwork,
               loadedCover?.seriesID != id, let coverLoader else { return }
-        guard let data = try? await coverLoader.load(id), !Task.isCancelled,
-              let cover = UIImage(data: data) else { return }
-        loadedCover = (id, cover)
+        do {
+            let data = try await coverLoader.load(id)
+            try Task.checkCancellation()
+            guard let cover = UIImage(data: data) else {
+                coverFailure = CoverFailure(seriesID: id, canRetry: false)
+                return
+            }
+            withAnimation(showsCoverFeedback && !reduceMotion ? PocketMotion.reveal : nil) {
+                loadedCover = (id, cover)
+                coverFailure = nil
+            }
+        } catch {
+            if !Task.isCancelled, !(error is CancellationError) {
+                coverFailure = CoverFailure(seriesID: id, canRetry: true)
+            }
+        }
+    }
+}
+
+private struct PocketCoverPlaceholder: View {
+    enum Kind {
+        case empty
+        case loading
+        case failed
+    }
+
+    let kind: Kind
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                PocketTheme.subtle
+                if kind == .loading {
+                    RoundedRectangle(cornerRadius: PocketRadius.tag)
+                        .fill(PocketTheme.paper.opacity(0.76))
+                        .frame(
+                            width: geometry.size.width * 0.64,
+                            height: geometry.size.height * 0.62
+                        )
+                        .overlay(alignment: .top) {
+                            Capsule()
+                                .fill(PocketTheme.separator)
+                                .frame(width: geometry.size.width * 0.34, height: 2)
+                                .padding(.top, geometry.size.height * 0.11)
+                        }
+                } else {
+                    Image(systemName: kind == .failed ? "photo.badge.exclamationmark" : "book.closed")
+                        .font(.system(size: min(22, geometry.size.width * 0.28), weight: .regular))
+                        .foregroundStyle(PocketTheme.quietInk)
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

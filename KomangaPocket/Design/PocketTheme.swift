@@ -13,6 +13,9 @@ enum PocketTheme {
     static var accent: Color { adaptive(0xA62954, 0xFFADC6) }
     static var onAccent: Color { adaptive(0xFFFFFF, 0x291520) }
     static var accentPressed: Color { adaptive(0x872043, 0xF197B5) }
+    static var blush: Color { adaptive(0xF7E4E8, 0x402A34) }
+    static var lilac: Color { adaptive(0xEDE8F3, 0x322A3D) }
+    static var apricot: Color { adaptive(0xF7E8DB, 0x3B2D27) }
     static var errorInk: Color { adaptive(0x9E2821, 0xFFB4A8) }
     static var errorSurface: Color { adaptive(0xF8DDD8, 0x422622) }
     static var readerBackground: Color { adaptive(0x100E10, 0x100E10) }
@@ -31,8 +34,84 @@ enum PocketTheme {
     }
 }
 
+enum PocketSpacing {
+    static let xxs: CGFloat = 4
+    static let xs: CGFloat = 8
+    static let sm: CGFloat = 12
+    static let md: CGFloat = 16
+    static let page: CGFloat = 20
+    static let lg: CGFloat = 24
+    static let xl: CGFloat = 32
+    static let xxl: CGFloat = 40
+    static let section: CGFloat = 48
+}
+
+enum PocketRadius {
+    static let tag: CGFloat = 9
+    static let cover: CGFloat = 8
+    static let control: CGFloat = 14
+    static let sheet: CGFloat = 22
+}
+
+enum PocketTypography {
+    static let masthead: Font = .system(.largeTitle, design: .serif, weight: .semibold)
+    static let pageTitle: Font = .largeTitle.weight(.semibold)
+    static let sectionTitle: Font = .title2.weight(.semibold)
+    static let heroTitle: Font = .title.weight(.semibold)
+    static let mangaTitle: Font = .subheadline.weight(.semibold)
+    static let metadata: Font = .subheadline
+    static let caption: Font = .caption
+    static let progress: Font = .footnote.monospacedDigit()
+}
+
+enum PocketMotion {
+    static let press = Animation.spring(response: 0.24, dampingFraction: 0.88)
+    static let layout = Animation.smooth(duration: 0.28)
+    static let reveal = Animation.easeOut(duration: 0.22)
+}
+
+enum PocketFeedback {
+    @MainActor
+    static func selection() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    @MainActor
+    static func impact() {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+}
+
+struct PocketPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    var scale: CGFloat = 0.975
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isPressed = configuration.isPressed && isEnabled
+        configuration.label
+            .scaleEffect(isPressed && !reduceMotion ? scale : 1)
+            .opacity(isPressed && reduceMotion ? 0.84 : 1)
+            .animation(reduceMotion ? nil : PocketMotion.press, value: isPressed)
+    }
+}
+
+struct PocketScrollEdge: View {
+    let edge: Edge.Set
+
+    var body: some View {
+        PocketTheme.canvas
+            .frame(height: 1)
+            .background(PocketTheme.canvas, ignoresSafeAreaEdges: edge)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
 struct PocketPrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let fillsWidth: Bool
     private let isLoading: Bool
@@ -45,15 +124,18 @@ struct PocketPrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let showsAccent = isEnabled || isLoading
         let accent = configuration.isPressed ? PocketTheme.accentPressed : PocketTheme.accent
+        let isPressed = configuration.isPressed && isEnabled
 
         configuration.label
             .font(.body.weight(.semibold))
             .foregroundStyle(showsAccent ? PocketTheme.onAccent : PocketTheme.quietInk)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 10)
+            .padding(.horizontal, PocketSpacing.page)
+            .padding(.vertical, PocketSpacing.sm)
             .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 48)
-            .background(showsAccent ? accent : PocketTheme.subtle, in: RoundedRectangle(cornerRadius: 10))
+            .background(showsAccent ? accent : PocketTheme.subtle, in: RoundedRectangle(cornerRadius: PocketRadius.control))
             .contentShape(Rectangle())
+            .scaleEffect(isPressed && !reduceMotion ? 0.98 : 1)
+            .animation(reduceMotion ? nil : PocketMotion.press, value: isPressed)
     }
 }
 

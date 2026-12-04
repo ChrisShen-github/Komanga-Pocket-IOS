@@ -15,6 +15,8 @@ struct PocketMangaDetail: View {
     let onRead: (PocketChapter) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var detailWidth: CGFloat = 360
 
     init(
         manga: PocketManga,
@@ -55,30 +57,30 @@ struct PocketMangaDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: PocketSpacing.lg) {
                 overview
 
                 if let nextChapter {
                     readButton(nextChapter)
                 }
 
-                if !manga.summary.isEmpty {
-                    Text(manga.summary)
-                        .font(.body)
-                        .foregroundStyle(PocketTheme.secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
+                if !manga.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    PocketMangaSynopsis(summary: manga.summary)
                 }
 
                 if !tags.isEmpty {
                     tagList
                 }
 
-                chapterList
+                chapterList(resumingChapter: nextChapter)
+            }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
+                if width > 0 { detailWidth = width }
             }
             .frame(maxWidth: 660)
-            .padding(.horizontal, 20)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.horizontal, PocketSpacing.page)
+            .padding(.top, PocketSpacing.sm)
+            .padding(.bottom, PocketSpacing.xl)
             .frame(maxWidth: .infinity)
         }
         .background(PocketTheme.canvas.ignoresSafeArea())
@@ -88,46 +90,88 @@ struct PocketMangaDetail: View {
             if let onToggleFavorite {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(action: onToggleFavorite) {
-                        Label(isFavorite ? "取消收藏" : "收藏漫画", systemImage: isFavorite ? "heart.fill" : "heart")
+                        favoriteIcon
                     }
                     .tint(PocketTheme.accent)
+                    .accessibilityLabel(isFavorite ? "取消收藏" : "收藏漫画")
                     .accessibilityIdentifier("manga-detail-favorite")
                 }
             }
         }
+        .onChange(of: isFavorite) { _, _ in
+            if onToggleFavorite != nil { PocketFeedback.selection() }
+        }
+    }
+
+    @ViewBuilder
+    private var favoriteIcon: some View {
+        let icon = Image(systemName: isFavorite ? "heart.fill" : "heart")
+        if reduceMotion {
+            icon
+        } else {
+            icon.symbolEffect(.bounce, value: isFavorite)
+        }
     }
 
     private var overview: some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 18))
+        let stacked = detailWidth < 322 || typeSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.md))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: PocketSpacing.md))
+        let coverWidth = min(160, max(140, detailWidth * 0.415))
+        let shape = RoundedRectangle(cornerRadius: PocketRadius.sheet)
 
         return layout {
-            PocketCover(artwork: manga.cover)
-                .frame(width: 114, height: 161)
-                .clipShape(.rect(cornerRadius: 11))
-                .accessibilityHidden(true)
+            PocketCover(artwork: manga.cover, allowsRetry: true)
+                .frame(width: coverWidth)
+                .overlay {
+                    RoundedRectangle(cornerRadius: PocketRadius.cover)
+                        .strokeBorder(PocketTheme.separator)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: PocketTheme.ink.opacity(0.09), radius: 8, x: 0, y: 4)
 
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: PocketSpacing.xs) {
                 if !manga.libraryName.isEmpty || isDemo {
                     Text(manga.libraryName.isEmpty ? PocketDemoCatalog.libraryName : manga.libraryName)
-                        .font(.footnote.weight(.semibold))
+                        .font(PocketTypography.caption.weight(.semibold))
                         .foregroundStyle(PocketTheme.accent)
+                        .padding(.horizontal, PocketSpacing.xs)
+                        .padding(.vertical, PocketSpacing.xxs)
+                        .background(PocketTheme.blush, in: .rect(cornerRadius: PocketRadius.tag))
                 }
 
                 Text(manga.title)
-                    .font(.largeTitle.weight(.bold))
+                    .font(PocketTypography.heroTitle)
                     .foregroundStyle(PocketTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
 
                 if !manga.author.isEmpty {
                     Text(manga.author)
-                        .font(.subheadline)
+                        .font(PocketTypography.metadata)
                         .foregroundStyle(PocketTheme.secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(PocketSpacing.md)
+        .background {
+            shape.fill(PocketTheme.paper)
+                .overlay {
+                    shape.fill(
+                        LinearGradient(
+                            colors: [PocketTheme.apricot.opacity(0.52), PocketTheme.paper.opacity(0)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+        }
+        .overlay {
+            shape.strokeBorder(PocketTheme.separator)
+                .allowsHitTesting(false)
         }
     }
 
@@ -136,145 +180,182 @@ struct PocketMangaDetail: View {
 
         return Button {
             onRead(chapter)
+            if chapter.pageCount > 0 { PocketFeedback.impact() }
         } label: {
             Label(isContinuing ? "继续阅读" : "开始阅读", systemImage: "book")
-                .font(.headline)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .foregroundStyle(PocketTheme.onAccent)
-                .background(PocketTheme.accent, in: .rect(cornerRadius: 13))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
         .accessibilityHint(chapter.title)
         .accessibilityIdentifier("manga-detail-read")
     }
 
     private var tagList: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 8) {
+            HStack(spacing: PocketSpacing.xs) {
                 ForEach(Array(Set(tags)).sorted(), id: \.self) { tag in
                     Text(tag)
-                        .font(.subheadline)
+                        .font(PocketTypography.metadata)
                         .foregroundStyle(PocketTheme.secondaryInk)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(PocketTheme.subtle, in: Capsule())
+                        .padding(.horizontal, PocketSpacing.sm)
+                        .padding(.vertical, PocketSpacing.xs)
+                        .background(PocketTheme.subtle, in: .rect(cornerRadius: PocketRadius.tag))
                 }
             }
         }
         .scrollIndicators(.hidden)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("漫画标签")
     }
 
-    private var chapterList: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("章节")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(PocketTheme.ink)
-                .accessibilityAddTraits(.isHeader)
+    private func chapterList(resumingChapter: PocketChapter?) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xxs))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PocketSpacing.sm))
+        let shape = RoundedRectangle(cornerRadius: PocketRadius.control)
 
-            if !chapters.isEmpty {
-                Text("已读 \(chapters.filter(\.isRead).count) / \(chapters.count) 章")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(PocketTheme.secondaryInk)
+        return VStack(alignment: .leading, spacing: PocketSpacing.sm) {
+            PocketTheme.separator.frame(height: 1)
+                .accessibilityHidden(true)
+
+            layout {
+                Text("章节")
+                    .font(PocketTypography.sectionTitle)
+                    .foregroundStyle(PocketTheme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !chapters.isEmpty {
+                    Text("已读 \(chapters.filter(\.isRead).count) / \(chapters.count) 章")
+                        .font(PocketTypography.progress)
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                }
             }
 
             if isLoading && chapters.isEmpty {
                 ProgressView("正在加载章节")
                     .tint(PocketTheme.accent)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, PocketSpacing.sm)
             } else if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.circle")
                     .font(.subheadline)
                     .foregroundStyle(PocketTheme.errorInk)
-                    .padding(12)
+                    .padding(PocketSpacing.sm)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(PocketTheme.errorSurface, in: .rect(cornerRadius: 12))
+                    .background(PocketTheme.errorSurface, in: shape)
             } else if chapters.isEmpty {
                 Text("暂无章节")
                     .font(.subheadline)
                     .foregroundStyle(PocketTheme.secondaryInk)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, PocketSpacing.sm)
             }
 
             if !chapters.isEmpty {
                 LazyVStack(spacing: 0) {
                     ForEach(chapters, id: \.id) { chapter in
-                        chapterRow(chapter)
+                        let isCurrent = resumingChapter?.id == chapter.id && chapter.hasReadingPosition
+                        chapterRow(chapter, isCurrent: isCurrent)
                         if chapter.id != chapters.last?.id {
-                            Divider()
-                                .overlay(PocketTheme.separator)
-                                .padding(.leading, 14)
+                            PocketTheme.separator.frame(height: 1)
+                                .padding(.leading, PocketSpacing.xxl)
+                                .accessibilityHidden(true)
                         }
                     }
                 }
-                .background(PocketTheme.paper, in: .rect(cornerRadius: 13))
+                .background(PocketTheme.paper, in: shape)
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(PocketTheme.separator)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
 
-    private func chapterRow(_ chapter: PocketChapter) -> some View {
+    private func chapterRow(_ chapter: PocketChapter, isCurrent: Bool) -> some View {
         HStack(spacing: 0) {
             Button {
                 onRead(chapter)
             } label: {
-                chapterSummary(chapter)
+                chapterSummary(chapter, isCurrent: isCurrent)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PocketPressStyle())
             .disabled(chapter.isEPUB)
 
             if let title = downloadActionTitle?(chapter), let onDownloadAction {
                 Menu {
                     Button(title, systemImage: "arrow.down.circle") { onDownloadAction(chapter) }
                 } label: {
-                    Label("章节下载操作", systemImage: "ellipsis.circle")
+                    Label("章节下载操作", systemImage: "ellipsis")
                         .labelStyle(.iconOnly)
                         .foregroundStyle(PocketTheme.accent)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("manga-detail-download-\(chapter.id)")
-                .padding(.trailing, 6)
+                .padding(.trailing, PocketSpacing.xxs)
             }
         }
+        .background(isCurrent ? PocketTheme.blush : .clear)
     }
 
-    private func chapterSummary(_ chapter: PocketChapter) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
+    private func chapterSummary(_ chapter: PocketChapter, isCurrent: Bool) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xxs))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PocketSpacing.xs))
+
+        return HStack(spacing: PocketSpacing.xs) {
+            Image(systemName: chapterMarker(chapter))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(chapter.isRead || chapter.hasReadingPosition ? PocketTheme.accent : PocketTheme.quietInk)
+                .frame(width: PocketSpacing.page)
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
                 Text(chapter.title)
-                    .font(.headline)
+                    .font(PocketTypography.mangaTitle)
                     .foregroundStyle(PocketTheme.ink)
 
-                Text(chapterStatus(chapter))
-                    .font(.footnote)
-                    .foregroundStyle(PocketTheme.secondaryInk)
+                layout {
+                    if chapter.pageCount > 0 && !chapter.isEPUB {
+                        Text("\(chapter.pageCount) 页")
+                            .font(PocketTypography.progress)
+                            .foregroundStyle(PocketTheme.secondaryInk)
+                    }
+                    Text(chapterStatus(chapter))
+                        .font(PocketTypography.caption.weight(isCurrent ? .semibold : .regular))
+                        .foregroundStyle(isCurrent ? PocketTheme.accent : PocketTheme.secondaryInk)
+                }
 
                 if let status = downloadStatus?(chapter) {
                     Text(status)
-                        .font(.footnote)
+                        .font(PocketTypography.caption)
                         .foregroundStyle(PocketTheme.accent)
                 }
             }
 
             Spacer(minLength: 0)
 
-            if !chapter.isEPUB {
-                Image(systemName: chapter.isRead ? "checkmark.circle.fill" : "chevron.right")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(chapter.isRead ? PocketTheme.accent : PocketTheme.quietInk)
+            if !chapter.isEPUB && !typeSize.isAccessibilitySize {
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(PocketTheme.quietInk)
                     .accessibilityHidden(true)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .padding(.horizontal, PocketSpacing.sm)
+        .padding(.vertical, PocketSpacing.xs)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
 
-    private func chapterStatus(_ chapter: PocketChapter) -> String {
+    private func chapterMarker(_ chapter: PocketChapter) -> String {
+        if chapter.isEPUB { return "doc" }
+        if chapter.isRead { return "checkmark.circle.fill" }
+        return chapter.hasReadingPosition ? "bookmark.fill" : "circle"
+    }
+
+    private func chapterStatus(_ chapter: PocketChapter) -> LocalizedStringKey {
         if chapter.isEPUB {
             return "暂不支持 EPUB 阅读"
         }
@@ -284,9 +365,66 @@ struct PocketMangaDetail: View {
         if let page = chapter.currentPage, page > 0 {
             return "已读至第 \(page) 页"
         }
-        if chapter.pageCount > 0 {
-            return "\(chapter.pageCount) 页"
-        }
         return "未读"
+    }
+}
+
+private struct PocketMangaSynopsis: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isExpanded = false
+    @State private var collapsedHeight: CGFloat = 0
+    @State private var fullHeight: CGFloat = 0
+
+    let summary: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PocketSpacing.xs) {
+            Text("简介")
+                .font(PocketTypography.sectionTitle)
+                .foregroundStyle(PocketTheme.ink)
+                .accessibilityAddTraits(.isHeader)
+
+            summaryText
+                .lineLimit(isExpanded ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(alignment: .topLeading) {
+                    ZStack(alignment: .topLeading) {
+                        summaryText
+                            .lineLimit(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { collapsedHeight = $0 }
+                        summaryText
+                            .fixedSize(horizontal: false, vertical: true)
+                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { fullHeight = $0 }
+                    }
+                    .hidden()
+                    .accessibilityHidden(true)
+                }
+
+            if collapsedHeight > 0 && fullHeight > collapsedHeight + 1 {
+                Button {
+                    withAnimation(reduceMotion ? nil : PocketMotion.layout) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    Label(isExpanded ? "收起简介" : "展开简介",
+                          systemImage: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(PocketTypography.metadata.weight(.semibold))
+                        .foregroundStyle(PocketTheme.accent)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PocketPressStyle())
+                .accessibilityIdentifier("manga-detail-synopsis-toggle")
+            }
+        }
+    }
+
+    private var summaryText: some View {
+        Text(summary)
+            .font(.body)
+            .foregroundStyle(PocketTheme.secondaryInk)
+            .lineSpacing(PocketSpacing.xxs)
     }
 }
