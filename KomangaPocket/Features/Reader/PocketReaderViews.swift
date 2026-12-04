@@ -108,6 +108,7 @@ struct PocketMangaReader: View {
     @State private var pageState: PageState = .loading
     @State private var imageCache = PocketReaderImageCache()
     @State private var swipePreviewImages: [Int: UIImage] = [:]
+    @State private var swipePreviewDirection = 1
     @State private var isPaging = false
     @State private var pendingLandscapePages: Set<Int> = []
     @State private var pendingSpread: (PageRequest, [DecodedPage])?
@@ -190,8 +191,8 @@ struct PocketMangaReader: View {
         guard turnGesture == .swipe, mode != .vertical, chapter.pageCount > 0, readAheadPages > 0,
               loadedImages(for: request) != nil else { return nil }
         let index = readingIndex(for: pageNumber)
-        let neighbors = mode == .spread ? [index + 1, index - 1] : [index + 1, index - 1, index + 2, index - 2]
-        let pages = neighbors.filter {
+        let offsets = mode == .spread ? [1, -1] : [1, -1, 2, -2]
+        let pages = offsets.map { index + swipePreviewDirection * $0 }.filter {
             (0..<horizontalCount).contains($0)
         }.flatMap { sourcePages(at: $0) }
         return SwipePreviewRequest(anchor: request, pages: pages)
@@ -796,6 +797,7 @@ struct PocketMangaReader: View {
         guard (1...chapter.pageCount).contains(number) else { return }
         guard number != pageNumber || (mode == .vertical && visiblePage == nil) else { return }
         let pagesBefore = request.pages
+        if mode != .vertical, number != pageNumber { swipePreviewDirection = number > pageNumber ? 1 : -1 }
         pageNumber = number
         if mode == .vertical {
             setVisiblePage(nil)

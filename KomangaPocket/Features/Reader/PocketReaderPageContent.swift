@@ -5,6 +5,18 @@ enum PocketReaderImageError: Error {
     case unavailable
 }
 
+private actor PocketReaderImageDecoder {
+    static let shared = PocketReaderImageDecoder()
+
+    func prepare(_ bytes: Data) throws -> UIImage {
+        try Task.checkCancellation()
+        guard let image = UIImage(data: bytes)?.preparingForDisplay() else {
+            throw PocketReaderImageError.unavailable
+        }
+        return image
+    }
+}
+
 @MainActor
 final class PocketReaderImageCache {
     private struct Entry {
@@ -19,6 +31,7 @@ final class PocketReaderImageCache {
     private var insertionOrder: [Int] = []
     private var recentlyPresented: [Int] = []
     private var cost = 0
+    private var memoryGeneration = 0
 
     func image(for page: Int) -> UIImage? {
         entries[page]?.image
@@ -35,6 +48,7 @@ final class PocketReaderImageCache {
     }
 
     func trimForMemoryPressure() {
+        memoryGeneration += 1
         entries.removeAll()
         insertionOrder.removeAll()
         cost = 0
@@ -58,11 +72,18 @@ final class PocketReaderImageCache {
     }
 
     private func prepare(_ artwork: PocketArtwork, for page: Int) -> Task<UIImage, Error> {
+        let memoryGeneration = self.memoryGeneration
         let task = Task { [weak self] in
             defer { self?.preparing[page] = nil }
-            guard let bitmap = PocketArtworkView(artwork: artwork).bitmap,
-                  let image = await bitmap.byPreparingForDisplay() else { throw PocketReaderImageError.unavailable }
-            self?.store(image, for: page)
+            let image: UIImage
+            if case let .bytes(bytes) = artwork {
+                image = try await PocketReaderImageDecoder.shared.prepare(bytes)
+            } else {
+                guard let bitmap = PocketArtworkView(artwork: artwork).bitmap,
+                      let prepared = await bitmap.byPreparingForDisplay() else { throw PocketReaderImageError.unavailable }
+                image = prepared
+            }
+            if self?.memoryGeneration == memoryGeneration { self?.store(image, for: page) }
             return image
         }
         preparing[page] = task
@@ -142,18 +163,20 @@ struct PocketReaderPageLoading: View {
 struct PocketPageLoadError: View {
     let failure: PocketPageFailure
     let ink: Color
+    var pageNumber: Int? = nil
     let retry: () -> Void
 
     var body: some View {
         VStack(spacing: 13) {
             Text(failure.title)
                 .font(.callout.weight(.medium))
-                .accessibilityIdentifier("manga-reader-page-error")
+                .accessibilityIdentifier(pageNumber.map { "manga-reader-vertical-error-\($0)" } ?? "manga-reader-page-error")
             if failure.canRetry {
                 Button("重试", action: retry)
                     .buttonStyle(.bordered)
                     .tint(ink)
                     .controlSize(.large)
+                    .accessibilityIdentifier(pageNumber.map { "manga-reader-vertical-retry-\($0)" } ?? "manga-reader-page-retry")
             }
         }
         .foregroundStyle(ink)
@@ -174,10 +197,11 @@ struct PocketVerticalReader: View {
     let onVisible: (Int?) -> Void
 
     @Namespace private var coordinateSpace
+    @State private var appliedJump: PocketReaderJump
     @State private var loadCenter: Int
     @State private var visiblePage: Int?
     @State private var awaitingJump: Int?
-    @State private var jumpInViewport = false
+    @State private var pageFailures: [Int: PocketPageFailure] = [:]
     @State private var zoomScale: CGFloat = 1
     @State private var pan: CGFloat = 0
     @GestureState private var currentZoom: CGFloat = 1
@@ -203,6 +227,7 @@ struct PocketVerticalReader: View {
         self.loadImage = loadImage
         self.onTap = onTap
         self.onVisible = onVisible
+        _appliedJump = State(initialValue: jump)
         _loadCenter = State(initialValue: jump.page)
         _awaitingJump = State(initialValue: jump.page)
     }
@@ -225,10 +250,13 @@ struct PocketVerticalReader: View {
                                 zoom: scale,
                                 pan: pan + currentPan,
                                 shouldLoad: abs(number - loadCenter) <= 2,
+                                failure: pageFailures[number],
                                 coordinateSpace: coordinateSpace,
                                 ink: ink,
                                 cachedImage: cachedImage,
                                 loadImage: loadImage,
+                                onFailure: { pageFailures[number] = $0 },
+                                onRetry: { pageFailures.removeValue(forKey: number) },
                                 onTap: onTap
                             )
                             .id(number)
@@ -246,15 +274,24 @@ struct PocketVerticalReader: View {
                 }
                 .task(id: jump) {
                     let destination = jump.page
-                    loadCenter = destination
-                    awaitingJump = destination
-                    jumpInViewport = false
-                    visiblePage = nil
+                    if appliedJump != jump {
+                        appliedJump = jump
+                        if awaitingJump == nil, loadCenter == destination {
+                            onVisible(visiblePage)
+                        } else {
+                            loadCenter = destination
+                            awaitingJump = destination
+                            visiblePage = nil
+                        }
+                    }
                     await Task.yield()
+                    guard !Task.isCancelled, appliedJump == jump,
+                          awaitingJump == destination || loadCenter == destination else { return }
+                    reader.scrollTo(destination, anchor: .top)
                     // The lazy stack can finish its first layout after the initial scroll request.
-                    for delay in [Duration.zero, .milliseconds(100), .milliseconds(220)] {
-                        if delay > .zero { try? await Task.sleep(for: delay) }
-                        guard !Task.isCancelled, awaitingJump == destination, !jumpInViewport else { return }
+                    for delay in [Duration.milliseconds(100), .milliseconds(220)] {
+                        try? await Task.sleep(for: delay)
+                        guard !Task.isCancelled, awaitingJump == destination else { return }
                         reader.scrollTo(destination, anchor: .top)
                     }
                 }
@@ -265,7 +302,7 @@ struct PocketVerticalReader: View {
                 }
             }
             .overlay {
-                if let awaitingJump, !jumpInViewport {
+                if let awaitingJump {
                     PocketReaderPageLoading(number: awaitingJump, ink: ink)
                 }
             }
@@ -306,16 +343,19 @@ struct PocketVerticalReader: View {
             location.frame.maxY > 0 && location.frame.minY < viewportHeight
         }
         if let awaitingJump {
-            jumpInViewport = visible[awaitingJump] != nil
-            guard visible[awaitingJump]?.isReady == true else { return }
+            // A jump arrives when the target is on screen, even if its image failed.
+            // The loading window should follow the viewport as the reader scrolls past it.
+            guard let destination = visible[awaitingJump] else { return }
             self.awaitingJump = nil
-            updateVisible(awaitingJump)
+            updateVisible(destination.isReady ? awaitingJump : nil)
             return
         }
 
         let readingLine = viewportHeight * 0.42
         let best = visible.min { left, right in
-            distance(from: readingLine, to: left.value.frame) < distance(from: readingLine, to: right.value.frame)
+            let leftDistance = distance(from: readingLine, to: left.value.frame)
+            let rightDistance = distance(from: readingLine, to: right.value.frame)
+            return leftDistance == rightDistance ? left.key < right.key : leftDistance < rightDistance
         }
         if let best { loadCenter = best.key }
         updateVisible(best.flatMap { $0.value.isReady ? $0.key : nil })
@@ -353,24 +393,20 @@ private struct PocketVerticalPage: View {
     let zoom: CGFloat
     let pan: CGFloat
     let shouldLoad: Bool
+    let failure: PocketPageFailure?
     let coordinateSpace: Namespace.ID
     let ink: Color
     let cachedImage: @MainActor (Int) -> UIImage?
     let loadImage: @MainActor (Int) async throws -> UIImage
+    let onFailure: (PocketPageFailure) -> Void
+    let onRetry: () -> Void
     let onTap: () -> Void
 
     @State private var image: UIImage?
     @State private var sourceSize: CGSize?
-    @State private var failure: PocketPageFailure?
-    @State private var retry = 0
-
-    private struct LoadRequest: Hashable {
-        let enabled: Bool
-        let retry: Int
-    }
 
     var body: some View {
-        let displayed = shouldLoad ? image ?? cachedImage(number) : nil
+        let displayed = shouldLoad && failure == nil ? image ?? cachedImage(number) : nil
         let size = displayed?.size ?? sourceSize
         let aspect = pageAspect(for: size)
         let imageWidth = fittedWidth(for: aspect, sourceWidth: size?.width) * zoom
@@ -387,7 +423,7 @@ private struct PocketVerticalPage: View {
                     .accessibilityLabel("第 \(number) 页漫画")
                     .accessibilityIdentifier("manga-reader-vertical-page-\(number)")
             } else if shouldLoad, let failure {
-                PocketPageLoadError(failure: failure, ink: ink) { retry += 1 }
+                PocketPageLoadError(failure: failure, ink: ink, pageNumber: number, retry: onRetry)
             } else if shouldLoad {
                 PocketReaderPageLoading(number: number, ink: ink)
             }
@@ -406,20 +442,21 @@ private struct PocketVerticalPage: View {
                 )
             }
         }
-        .task(id: LoadRequest(enabled: shouldLoad, retry: retry)) {
+        .task(id: shouldLoad && failure == nil) {
             guard shouldLoad else {
                 image = nil
                 return
             }
-            guard image == nil else { return }
-            failure = nil
+            guard failure == nil, image == nil else { return }
             do {
                 let loaded = try await loadImage(number)
                 try Task.checkCancellation()
                 sourceSize = loaded.size
                 image = loaded
+            } catch is CancellationError {
+                // The page left the loading window or the reader closed.
             } catch {
-                if !Task.isCancelled { failure = PocketPageFailure(error: error) }
+                if !Task.isCancelled { onFailure(PocketPageFailure(error: error)) }
             }
         }
     }

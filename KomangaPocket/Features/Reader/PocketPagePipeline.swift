@@ -24,8 +24,9 @@ final class PocketPagePipeline {
     private var anchor: Int?
     private var direction = 1
     private var attempted: Set<Int> = []
+    private var failedPages: Set<Int> = []
     private var prefetches: [Int: Prefetch] = [:]
-    private var waitingForJump = false
+    private var jumpTarget: Int?
     private var stopped = false
 
     init(scope: PocketProgressScope, pageCount: Int, readAhead: PocketReadAhead = .standard,
@@ -41,17 +42,17 @@ final class PocketPagePipeline {
         guard !stopped else { throw CancellationError() }
         guard number > 0, number <= pageCount else { throw KomgaConnectionError.pageUnavailable }
         if let anchor, abs(number - anchor) > 4 {
-            waitingForJump = true
+            jumpTarget = number
             updatePrefetches()
         }
-        return .bytes(try await data(for: number))
+        return .bytes(try await data(for: number, isPrefetch: false))
     }
 
     func didPresent(_ number: Int) {
-        guard !stopped, number > 0, number <= pageCount, number != anchor || waitingForJump else { return }
+        guard !stopped, number > 0, number <= pageCount, number != anchor || jumpTarget != nil else { return }
         if let anchor, anchor != number { direction = number > anchor ? 1 : -1 }
         anchor = number
-        waitingForJump = false
+        jumpTarget = nil
         updatePrefetches()
     }
 
@@ -68,26 +69,28 @@ final class PocketPagePipeline {
     }
 
     private var upcoming: [Int] {
-        guard !stopped, !waitingForJump, let anchor, readAhead.rawValue > 0 else { return [] }
-        return (1...readAhead.rawValue).map { anchor + direction * $0 }.filter { $0 > 0 && $0 <= pageCount }
+        let count = readAhead.rawValue
+        guard !stopped, jumpTarget == nil, let anchor, count > 0 else { return [] }
+        let offsets = [1, -1] + Array(2...count)
+        return offsets.map { anchor + direction * $0 }.filter { $0 > 0 && $0 <= pageCount }
     }
 
     private func updatePrefetches() {
         let pages = upcoming
-        let retained = Set(pages)
+        let retained = Set(pages + (jumpTarget.map { [$0 - 1, $0, $0 + 1] } ?? []))
         attempted.formIntersection(retained)
-        for page in Array(prefetches.keys) where !retained.contains(page) {
+        for page in Array(prefetches.keys) where stopped || readAhead == .off || !retained.contains(page) {
             prefetches.removeValue(forKey: page)?.task.cancel()
         }
 
         // At most two speculative requests leave one slot for the page the reader wants now.
-        for page in pages where prefetches.count < 2 && !attempted.contains(page) {
+        for page in pages where prefetches.count < 2 && !attempted.contains(page) && !failedPages.contains(page) {
             attempted.insert(page)
             guard !images.isCached(String(page), scope: scope) else { continue }
             let token = UUID()
             let task = Task(priority: .utility) { [weak self] in
                 guard let self else { return }
-                _ = try? await self.data(for: page)
+                _ = try? await self.data(for: page, isPrefetch: true)
                 self.prefetchFinished(page, token: token)
             }
             prefetches[page] = Prefetch(token: token, task: task)
@@ -100,11 +103,19 @@ final class PocketPagePipeline {
         updatePrefetches()
     }
 
-    private func data(for page: Int) async throws -> Data {
+    private func data(for page: Int, isPrefetch: Bool) async throws -> Data {
         try Task.checkCancellation()
         guard !stopped else { throw CancellationError() }
-        return try await images.data(for: String(page), scope: scope) { [fetch] in
-            try await fetch(page)
+        do {
+            let bytes = try await images.data(for: String(page), scope: scope, isPrefetch: isPrefetch) { [fetch] in
+                try await fetch(page)
+            }
+            failedPages.remove(page)
+            return bytes
+        } catch {
+            try Task.checkCancellation()
+            if !(error is CancellationError) { failedPages.insert(page) }
+            throw error
         }
     }
 }

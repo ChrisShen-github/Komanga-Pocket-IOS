@@ -24,6 +24,9 @@ struct MediaReadingChecks {
         try await checkLegacyDownload(root: root, scope: scope, complete: true)
         try await checkLegacyDownload(root: root, scope: scope, complete: false)
         try await checkReadAhead(scope: scope)
+        try await checkDemandBeforePrefetch(scope: scope)
+        try await checkJumpAndReversal(scope: scope)
+        try await checkPrefetchRecovery(scope: scope)
         print("Incremental catalog, disk cache, cover warmup, complete offline downloads, cached page reopens, and reader prefetch passed.")
     }
 
@@ -526,6 +529,91 @@ struct MediaReadingChecks {
             _ = try await pipeline.page(24)
             preconditionFailure("A closed reader accepted another request.")
         } catch is CancellationError {}
+    }
+
+    @MainActor
+    private final class Gate {
+        var isOpen = false
+    }
+
+    @MainActor
+    private static func checkDemandBeforePrefetch(scope: PocketProgressScope) async throws {
+        let requests = PocketImageRequests(maximumActiveRequests: 1, countLimit: 5, totalCostLimit: 50)
+        var started: [String] = []
+        var queued: Set<String> = []
+        let firstRequest = Gate()
+        func request(_ key: String, isPrefetch: Bool = false) async throws -> Data {
+            queued.insert(key)
+            return try await requests.data(for: key, scope: scope, isPrefetch: isPrefetch) {
+                started.append(key)
+                while key == "current", !firstRequest.isOpen {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                return Data(key.utf8)
+            }
+        }
+        let current = Task { try await request("current") }
+        try await waitUntil { started == ["current"] }
+        let speculative = Task { try await request("speculative", isPrefetch: true) }
+        try await waitUntil { queued.contains("speculative") }
+        let visible = Task { try await request("visible") }
+        try await waitUntil { queued.contains("visible") }
+        firstRequest.isOpen = true
+        _ = try await (current.value, speculative.value, visible.value)
+        precondition(started == ["current", "visible", "speculative"], "Visible reads should pass queued prefetches.")
+        print("Paging priority PASS: foreground request started before an older speculative request.")
+    }
+
+    @MainActor
+    private static func checkJumpAndReversal(scope: PocketProgressScope) async throws {
+        var starts: [Int: Int] = [:]
+        let targetRequest = Gate()
+        let pipeline = PocketPagePipeline(scope: scope, pageCount: 24) { number in
+            starts[number, default: 0] += 1
+            while number == 7, !targetRequest.isOpen { try await Task.sleep(for: .milliseconds(5)) }
+            return Data([UInt8(number)])
+        }
+        defer { pipeline.stop() }
+        pipeline.didPresent(1)
+        try await waitUntil { starts[7] == 1 }
+        let target = Task { try await pipeline.page(7) }
+        try await Task.sleep(for: .milliseconds(20))
+        targetRequest.isOpen = true
+        let page = try await target.value
+        precondition(page == .bytes(Data([7])) && starts[7] == 1, "Jump must reuse an in-flight target.")
+
+        let reversed = try await pipeline.page(6)
+        precondition(reversed == .bytes(Data([6])) && starts[6] == 1, "Reverse read should reuse the previous window.")
+        pipeline.didPresent(7)
+        pipeline.didPresent(6)
+        try await waitUntil { starts[1] == 1 }
+        precondition(starts[5] == 1 && starts[7] == 1)
+        print("Paging window PASS: jump reused the in-flight target and reversal reused adjacent bytes.")
+    }
+
+    @MainActor
+    private static func checkPrefetchRecovery(scope: PocketProgressScope) async throws {
+        var starts: [Int: Int] = [:]
+        let recovery = Gate()
+        let pipeline = PocketPagePipeline(scope: scope, pageCount: 208, readAhead: .light) { number in
+            starts[number, default: 0] += 1
+            if number == 73, !recovery.isOpen { throw KomgaConnectionError.timeout }
+            return Data([UInt8(number)])
+        }
+        defer { pipeline.stop() }
+        pipeline.didPresent(72)
+        try await waitUntil { starts[73] == 1 && starts[76] == 1 }
+        pipeline.didPresent(74)
+        try await waitUntil { starts[78] == 1 }
+        pipeline.didPresent(72)
+        try await waitUntil { starts[68] == 1 }
+        precondition(starts[73] == 1, "Viewport changes must not repeatedly prefetch a failed page.")
+
+        recovery.isOpen = true
+        let retried = try await pipeline.page(73)
+        let revisited = try await pipeline.page(73)
+        precondition(retried == .bytes(Data([73])) && revisited == retried && starts[73] == 2)
+        print("Paging timeout PASS: later pages progressed, page 73 retried once and backscroll reused its bytes.")
     }
 
     @MainActor

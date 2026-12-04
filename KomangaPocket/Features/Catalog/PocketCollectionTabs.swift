@@ -38,7 +38,7 @@ struct PocketCollectionTabs: View {
     @State private var bookmarks = PocketBookmarks()
     @State private var libraryPresentation: PocketCatalogLibraryState
     @State private var tab: Tab
-    @State private var sidebarVisibility: NavigationSplitViewVisibility = .automatic
+    @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
@@ -228,26 +228,32 @@ struct PocketCollectionTabs: View {
                 .scrollContentBackground(.hidden)
                 .background(PocketTheme.paper)
                 .navigationSplitViewColumnWidth(min: 228, ideal: 252, max: 276)
-                .toolbar(removing: sidebarVisibility == .detailOnly ? nil : .sidebarToggle)
-                .toolbar {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            withAnimation(reduceMotion ? nil : PocketMotion.layout) {
-                                sidebarVisibility = .detailOnly
-                            }
-                        } label: {
-                            Label("收起侧边栏", systemImage: "sidebar.leading")
-                                .labelStyle(.iconOnly)
-                        }
-                        .tint(PocketTheme.ink)
-                        .accessibilityIdentifier("ipad-sidebar-collapse")
-                    }
+                .toolbar(removing: .sidebarToggle)
+                .toolbar(.hidden, for: .navigationBar)
+                // Keep this control visible even when the sidebar has no navigation bar.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    sidebarControl(expand: false)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, PocketSpacing.md)
+                        .background(PocketTheme.paper)
                 }
             } detail: {
-                switch tab {
-                case .home: homeTab
-                case .library: libraryTab
-                case .me: accountTab
+                Group {
+                    switch tab {
+                    case .home: homeTab
+                    case .library: libraryTab
+                    case .me: accountTab
+                    }
+                }
+                .toolbar(removing: .sidebarToggle)
+                // All tabs share the same fixed control when the sidebar is hidden.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if sidebarVisibility == .detailOnly {
+                        sidebarControl(expand: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, PocketSpacing.page)
+                            .background(PocketTheme.canvas)
+                    }
                 }
             }
             .navigationSplitViewStyle(.balanced)
@@ -259,6 +265,23 @@ struct PocketCollectionTabs: View {
                 compactTabs
             }
         }
+    }
+
+    private func sidebarControl(expand: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : PocketMotion.layout) {
+                sidebarVisibility = expand ? .all : .detailOnly
+            }
+        } label: {
+            Image(systemName: "sidebar.leading")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(PocketTheme.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PocketPressStyle(scale: 0.94))
+        .accessibilityLabel(expand ? Text("展开侧边栏") : Text("收起侧边栏"))
+        .accessibilityIdentifier(expand ? "ipad-sidebar-expand" : "ipad-sidebar-collapse")
     }
 
     private func sidebarRow(_ title: LocalizedStringKey, systemImage: String, tab item: Tab) -> some View {
