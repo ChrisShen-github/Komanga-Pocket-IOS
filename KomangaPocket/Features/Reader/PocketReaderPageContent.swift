@@ -517,13 +517,21 @@ struct PocketHorizontalReader: UIViewRepresentable {
 }
 
 final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
+    private struct PageSnap: Equatable {
+        let offset: CGPoint
+        let releaseVelocity: CGFloat
+    }
+
     private struct PageSettle {
         let start: CGPoint
         let end: CGPoint
         let startedAt: CFTimeInterval
+        let duration: CFTimeInterval
+        let initialSlope: CGFloat
     }
 
-    private static let settleDuration: CFTimeInterval = 0.18
+    // The reference recording peaks just under eight viewport widths per second.
+    private static let maximumSettleWidthsPerSecond: CGFloat = 7.5
 
     var onTap: ((PocketPageTapRegion) -> Void)?
     var onSelect: ((Int, [UIImage]) -> Void)?
@@ -547,7 +555,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     private var needsAlignment = true
     private var aligning = false
     private var dragStartIndex = 0
-    private var snapOffset: CGPoint?
+    private var pendingSnap: PageSnap?
     private var pageSettle: PageSettle?
     private var settleDisplayLink: CADisplayLink?
     private let pageTap = UITapGestureRecognizer()
@@ -574,7 +582,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil {
-            snapOffset = nil
+            pendingSnap = nil
             stopPageSettle()
         }
     }
@@ -606,8 +614,8 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         viewport = bounds.size
         needsAlignment = false
 
-        let interruptedSnap = snapOffset != nil
-        snapOffset = nil
+        let interruptedSnap = pendingSnap != nil
+        pendingSnap = nil
         aligning = true
         stopPageSettle()
         if isDragging { dragStartIndex = selectedIndex }
@@ -634,7 +642,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        snapOffset = nil
+        pendingSnap = nil
         stopPageSettle()
         dragStartIndex = nearestIndex
         onPagingActivityChanged?(true)
@@ -655,19 +663,21 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
             targetIndex = velocity.x > 0 ? lastIndex : firstIndex
         }
 
-        snapOffset = CGPoint(x: CGFloat(targetIndex) * width, y: contentOffset.y)
-        // UIKit owns the drag. Use the same short settle for each adjacent page after release.
+        // The scroll view reports velocity in points per millisecond.
+        pendingSnap = PageSnap(offset: CGPoint(x: CGFloat(targetIndex) * width, y: contentOffset.y),
+                               releaseVelocity: velocity.x * 1_000)
+        // UIKit owns the drag. Continue from its release velocity after choosing the page.
         targetContentOffset.pointee = contentOffset
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        guard let snapOffset else {
+        guard let pendingSnap else {
             if !decelerate { finishPaging() }
             return
         }
         // The pan recognizer can still report dragging inside this callback.
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.snapOffset == snapOffset, !self.isDragging else { return }
+            guard let self, self.pendingSnap == pendingSnap, !self.isDragging else { return }
             if self.isDecelerating {
                 if #available(iOS 17.4, *) {
                     self.stopScrollingAndZooming()
@@ -685,16 +695,31 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
 
     private func settlePage() {
         guard !isDragging, settleDisplayLink == nil else { return }
-        guard let snapOffset, abs(contentOffset.x - snapOffset.x) > 0.5 else {
+        guard let pendingSnap else {
             finishPaging()
             return
         }
-        if UIAccessibility.isReduceMotionEnabled {
-            setContentOffset(snapOffset, animated: false)
+        let start = contentOffset
+        let end = pendingSnap.offset
+        let travel = end.x - start.x
+        let distance = abs(travel)
+        if UIAccessibility.isReduceMotionEnabled || distance <= 0.5 {
+            setContentOffset(end, animated: false)
             finishPaging()
             return
         }
-        pageSettle = PageSettle(start: contentOffset, end: snapOffset, startedAt: CACurrentMediaTime())
+
+        let maximumSpeed = viewport.width * Self.maximumSettleWidthsPerSecond
+        let forwardVelocity = travel > 0 ? pendingSnap.releaseVelocity : -pendingSnap.releaseVelocity
+        let initialSpeed = min(max(forwardVelocity, 0), maximumSpeed)
+        let travelFraction = min(distance / viewport.width, 1)
+        let naturalDuration = 0.16 + 0.16 * travelFraction
+        // The cubic's peak speed is bounded by the larger of the starting speed
+        // and 1.5 times the average speed. Limit both without changing finger tracking.
+        let duration = max(naturalDuration, 1.5 * distance / maximumSpeed)
+        let initialSlope = min(initialSpeed * duration / distance, 3)
+        pageSettle = PageSettle(start: start, end: end, startedAt: CACurrentMediaTime(),
+                               duration: CFTimeInterval(duration), initialSlope: initialSlope)
         let link = CADisplayLink(target: self, selector: #selector(advancePageSettle(_:)))
         settleDisplayLink = link
         link.add(to: .main, forMode: .common)
@@ -702,9 +727,10 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
 
     @objc private func advancePageSettle(_ link: CADisplayLink) {
         guard let pageSettle else { return }
-        let progress = min(max((link.targetTimestamp - pageSettle.startedAt) / Self.settleDuration, 0), 1)
-        let remaining = CGFloat(1 - progress)
-        let easedProgress = 1 - remaining * remaining * remaining
+        let progress = CGFloat(min(max((link.targetTimestamp - pageSettle.startedAt) / pageSettle.duration, 0), 1))
+        let remaining = 1 - progress
+        let easedProgress = progress * progress * (3 - 2 * progress)
+            + pageSettle.initialSlope * progress * remaining * remaining
         let x = pageSettle.start.x + (pageSettle.end.x - pageSettle.start.x) * easedProgress
         setContentOffset(CGPoint(x: x, y: pageSettle.end.y), animated: false)
         if progress == 1 { finishPaging() }
@@ -718,7 +744,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
 
     private func finishPaging() {
         stopPageSettle()
-        snapOffset = nil
+        pendingSnap = nil
         reportSelection()
         onPagingActivityChanged?(false)
     }
@@ -765,7 +791,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     @objc private func tappedPage(_ tap: UITapGestureRecognizer) {
-        guard tap.state == .ended, !isDragging, !isDecelerating, snapOffset == nil, bounds.width > 0 else { return }
+        guard tap.state == .ended, !isDragging, !isDecelerating, pendingSnap == nil, bounds.width > 0 else { return }
         let region = PocketPageTapRegion.region(
             at: tap.location(in: self).x - bounds.minX, width: bounds.width, edgeWidth: edgeTapWidth
         )
