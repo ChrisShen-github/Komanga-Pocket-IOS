@@ -29,6 +29,7 @@ struct PocketCollectionTabs: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var libraryCoverTransition
     @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
@@ -37,6 +38,7 @@ struct PocketCollectionTabs: View {
     @State private var bookmarks = PocketBookmarks()
     @State private var libraryPresentation: PocketCatalogLibraryState
     @State private var tab: Tab
+    @State private var sidebarVisibility: NavigationSplitViewVisibility = .automatic
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
@@ -206,24 +208,41 @@ struct PocketCollectionTabs: View {
     @ViewBuilder
     private var navigation: some View {
         if horizontalSizeClass == .regular {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: $sidebarVisibility) {
                 List(selection: Binding<Tab?>(get: { tab }, set: { if let value = $0 { tab = value } })) {
                     Text(verbatim: "Komanga Pocket")
                         .font(PocketTypography.sidebarTitle)
                         .foregroundStyle(PocketTheme.ink)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.72)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6)
                         .listRowSeparator(.hidden)
                         .selectionDisabled()
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("ipad-sidebar-wordmark")
-                    Label("首页", systemImage: "house").tag(Tab.home)
-                    Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
-                    Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
+                    sidebarRow("首页", systemImage: "house", tab: .home)
+                    sidebarRow("漫画库", systemImage: "books.vertical", tab: .library)
+                    sidebarRow("我的", systemImage: "person.crop.circle", tab: .me)
                 }
                 .scrollContentBackground(.hidden)
                 .background(PocketTheme.paper)
                 .navigationSplitViewColumnWidth(min: 228, ideal: 252, max: 276)
+                .toolbar(removing: sidebarVisibility == .detailOnly ? nil : .sidebarToggle)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            withAnimation(reduceMotion ? nil : PocketMotion.layout) {
+                                sidebarVisibility = .detailOnly
+                            }
+                        } label: {
+                            Label("收起侧边栏", systemImage: "sidebar.leading")
+                                .labelStyle(.iconOnly)
+                        }
+                        .tint(PocketTheme.ink)
+                        .accessibilityIdentifier("ipad-sidebar-collapse")
+                    }
+                }
             } detail: {
                 switch tab {
                 case .home: homeTab
@@ -240,6 +259,12 @@ struct PocketCollectionTabs: View {
                 compactTabs
             }
         }
+    }
+
+    private func sidebarRow(_ title: LocalizedStringKey, systemImage: String, tab item: Tab) -> some View {
+        Label(title, systemImage: systemImage)
+            .listItemTint(tab == item ? PocketTheme.accent : PocketTheme.ink)
+            .tag(item)
     }
 
     private var compactTabs: some View {
