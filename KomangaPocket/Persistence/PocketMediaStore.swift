@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 struct PocketCachedCatalog: Codable, Sendable {
     let items: [PocketManga]
@@ -305,7 +306,7 @@ actor PocketMediaStore {
             throw PocketMediaError.revisionChanged
         }
         guard number > 0, number <= record.chapter.pageCount else { throw PocketMediaError.incompleteDownload }
-        guard Self.isCompleteImage(bytes) else { throw PocketMediaError.invalidPage }
+        guard Self.isCompleteImage(bytes, decodePixels: true) else { throw PocketMediaError.invalidPage }
         let checksum = Data(SHA256.hash(data: bytes))
         let page = pageURL(number, in: pageDirectory(for: record, under: directory))
         if let existing = record.pageReceipts?[number], record.invalidPages?.contains(number) != true {
@@ -586,10 +587,71 @@ actor PocketMediaStore {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    private static func isCompleteImage(_ data: Data) -> Bool {
+    private static func isCompleteImage(_ data: Data, decodePixels: Bool = false) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              CGImageSourceGetCount(source) > 0 else { return false }
-        return CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete
+              CGImageSourceGetCount(source) > 0,
+              CGImageSourceGetStatusAtIndex(source, 0) == .statusComplete else { return false }
+        guard decodePixels else { return true }
+
+        // ImageIO also reports complete for JPEG and PNG files with missing end markers.
+        switch CGImageSourceGetType(source) as String? {
+        case UTType.jpeg.identifier:
+            guard hasJPEGEndMarker(data) else { return false }
+        case UTType.png.identifier:
+            let endChunk: [UInt8] = [0, 0, 0, 0, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]
+            guard data.suffix(endChunk.count).elementsEqual(endChunk) else { return false }
+        default:
+            break
+        }
+
+        // A CGImage may still be returned for undecodable data. Require accessible pixels
+        // before issuing the page receipt that later reads use to check the stored bytes.
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        guard CGImageSourceGetStatus(source) == .statusComplete,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, options),
+              let pixels = image.dataProvider?.data else { return false }
+        let (required, overflow) = image.bytesPerRow.multipliedReportingOverflow(by: image.height)
+        return !overflow && required > 0 && CFDataGetLength(pixels) >= required
+    }
+
+    private static func hasJPEGEndMarker(_ data: Data) -> Bool {
+        data.withUnsafeBytes { bytes in
+            guard bytes.count > 2, bytes[0] == 0xff, bytes[1] == 0xd8 else { return false }
+            var offset = 2
+            var inScan = false
+            var sawScan = false
+            while offset < bytes.count {
+                if inScan {
+                    guard let marker = bytes[offset...].firstIndex(of: 0xff) else { return false }
+                    offset = marker
+                }
+                guard bytes[offset] == 0xff else { return false }
+                repeat { offset += 1 } while offset < bytes.count && bytes[offset] == 0xff
+                guard offset < bytes.count else { return false }
+                let marker = bytes[offset]
+                offset += 1
+
+                switch marker {
+                case 0xd9: return sawScan
+                case 0xd8: return false
+                case 0x00, 0xd0...0xd7:
+                    guard inScan else { return false }
+                    continue
+                case 0x01: continue
+                default: break
+                }
+
+                // Skip length-delimited segments such as EXIF, which can contain a thumbnail EOI.
+                guard bytes.count - offset >= 2 else { return false }
+                let segmentLength = Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
+                guard segmentLength >= 2, segmentLength <= bytes.count - offset else { return false }
+                offset += segmentLength
+                // Define Number of Lines can occur within a scan.
+                if marker != 0xdc { inScan = marker == 0xda }
+                sawScan = sawScan || inScan
+            }
+            return false
+        }
     }
 
     private func read<T: Decodable>(_ type: T.Type, at url: URL) -> T? {

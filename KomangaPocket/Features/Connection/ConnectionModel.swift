@@ -263,7 +263,9 @@ final class ConnectionModel {
         try Task.checkCancellation()
         guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
         let wasOffline = !networkAvailable
-        let stored = try await offlinePage(chapter, number: number, in: scope, allowsLegacy: wasOffline)
+        let allowsSnapshot = wasOffline &&
+            (chapter.downloadRevision != nil || !downloads.hasUnverifiedServerRevision(chapter.id))
+        let stored = try await offlinePage(chapter, number: number, in: scope, allowsLegacy: allowsSnapshot)
         if let data = stored.data { return data }
         if !stored.hasDownload {
             let cached = await media.cachedReaderPage(number, chapter: chapter, in: scope)
@@ -276,7 +278,8 @@ final class ConnectionModel {
         do {
             bytes = try await requestPage(chapter, number: number, in: scope, credentials: credentials,
                                           reloadForDownload: stored.hasDownload)
-        } catch let error as KomgaConnectionError where stored.hasDownload && !wasOffline && error.isOfflineTransport {
+        } catch let error as KomgaConnectionError where
+            stored.hasDownload && !wasOffline && chapter.downloadRevision != nil && error.isOfflineTransport {
             let snapshot = try await offlinePage(chapter, number: number, in: scope, allowsLegacy: true)
             if let data = snapshot.data { return data }
             throw error

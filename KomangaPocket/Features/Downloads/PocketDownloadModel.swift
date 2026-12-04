@@ -53,6 +53,7 @@ final class PocketDownloadModel {
     private var waitForForeground = false
     private var failures: [String: String] = [:]
     private var removing: Set<String> = []
+    private var unverifiedServerRevisions: Set<String> = []
 
     private(set) var items: [PocketOfflineDownload] = []
     private(set) var actionError: String?
@@ -85,6 +86,7 @@ final class PocketDownloadModel {
         explicitDownloads.removeAll()
         failures.removeAll()
         removing.removeAll()
+        unverifiedServerRevisions.removeAll()
         items.removeAll()
         actionError = nil
         canTransfer = false
@@ -146,7 +148,7 @@ final class PocketDownloadModel {
                 return .legacy
             }
         }
-        if item.isComplete { return .downloaded }
+        if item.isComplete { return unverifiedServerRevisions.contains(item.id) ? .legacy : .downloaded }
         if pending[item.id]?.kind == .pause { return .paused }
         if activeBookID == item.id { return item.isDamaged ? .repairing : .downloading }
         if let message = failures[item.id] { return .failed(message) }
@@ -161,6 +163,10 @@ final class PocketDownloadModel {
 
     func isDownloaded(_ chapter: PocketChapter) -> Bool {
         items.contains { $0.id == chapter.id && status(for: $0, currentChapter: chapter) == .downloaded }
+    }
+
+    func hasUnverifiedServerRevision(_ bookID: String) -> Bool {
+        unverifiedServerRevisions.contains(bookID)
     }
 
     func isDownloading(_ bookID: String) -> Bool {
@@ -194,10 +200,13 @@ final class PocketDownloadModel {
             defer { finishIntent(id, bookID: bookID, generation: generation) }
             do {
                 // A known chapter can be queued offline. The worker rechecks it before requesting any page.
-                let current = canTransfer ? try await loadChapter(chapter) : chapter
+                let checkedServer = canTransfer
+                let current = checkedServer ? try await loadChapter(chapter) : chapter
                 try Task.checkCancellation()
                 guard self.generation == generation, pending[bookID]?.id == id else { return }
-                guard current.id == bookID, current.downloadRevision != nil else {
+                guard current.id == bookID else { throw PocketMediaError.revisionUnavailable }
+                guard current.downloadRevision != nil else {
+                    if checkedServer, selected != nil { unverifiedServerRevisions.insert(bookID) }
                     throw PocketMediaError.revisionUnavailable
                 }
                 if let selected, selected.isLegacy || selected.isObsolete || !matchesVersion(selected, current) {
@@ -208,6 +217,8 @@ final class PocketDownloadModel {
                 }
                 let entry = try await store.prepareDownload(manga, chapter: current, in: scope, enqueue: true)
                 guard self.generation == generation, pending[bookID]?.id == id else { return }
+                if checkedServer { unverifiedServerRevisions.remove(bookID) }
+                if entry.isComplete { explicitDownloads.remove(bookID) }
                 update(entry)
             } catch {
                 if self.generation == generation, pending[bookID]?.id == id, !Task.isCancelled {
@@ -264,6 +275,7 @@ final class PocketDownloadModel {
             guard self.generation == generation else { return }
             items.removeAll { $0.id == bookID }
             failures.removeValue(forKey: bookID)
+            unverifiedServerRevisions.remove(bookID)
         } catch {
             if self.generation == generation { actionError = error.localizedDescription }
         }
@@ -334,9 +346,14 @@ final class PocketDownloadModel {
         let generation = self.generation
         for chapter in chapters {
             guard !Task.isCancelled, self.generation == generation else { return }
-            guard chapter.downloadRevision != nil,
-                  let item = items.first(where: { $0.id == chapter.id }),
-                  !item.isObsolete, !item.isLegacy, !matchesVersion(item, chapter) else { continue }
+            guard let item = items.first(where: { $0.id == chapter.id }),
+                  !item.isObsolete, !item.isLegacy else { continue }
+            guard chapter.downloadRevision != nil else {
+                unverifiedServerRevisions.insert(item.id)
+                continue
+            }
+            unverifiedServerRevisions.remove(item.id)
+            guard !matchesVersion(item, chapter) else { continue }
             try? await markObsolete(item, in: scope)
             if self.generation == generation, activeBookID == item.id,
                items.contains(where: { $0.id == item.id && $0.generation == item.generation && $0.isObsolete }) {
@@ -431,9 +448,12 @@ final class PocketDownloadModel {
                                  in scope: PocketProgressScope) async throws -> Bool {
         let current = try await loadChapter(item.chapter)
         try Task.checkCancellation()
-        guard current.id == item.id, current.downloadRevision != nil else {
+        guard current.id == item.id else { throw PocketMediaError.revisionUnavailable }
+        guard current.downloadRevision != nil else {
+            unverifiedServerRevisions.insert(item.id)
             throw PocketMediaError.revisionUnavailable
         }
+        unverifiedServerRevisions.remove(item.id)
         guard matchesVersion(item, current) else {
             try await markObsolete(item, in: scope)
             return false

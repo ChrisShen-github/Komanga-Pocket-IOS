@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 @main
 struct MediaReadingChecks {
@@ -13,6 +15,7 @@ struct MediaReadingChecks {
         let store = PocketMediaStore(storageRoot: root)
         try checkCatalogDelta()
         try await checkMedia(store, root: root, scope: scope, foreignScope: foreignScope)
+        try await checkIncomingDownloadImages(root: root, scope: scope)
         try await checkCorruptDownload(root: root, scope: scope, pages: 2)
         try await checkCorruptDownload(root: root, scope: scope, pages: 3)
         try await checkReplacementDownload(root: root, scope: scope)
@@ -112,6 +115,77 @@ struct MediaReadingChecks {
         chapter.fileSizeBytes = 320
         chapter.fileHash = String(repeating: String(version), count: 64)
         return chapter
+    }
+
+    private static func checkIncomingDownloadImages(root: URL, scope: PocketProgressScope) async throws {
+        let jpeg = try jpegFixture()
+        var jpegWithEmbeddedMarker = jpeg
+        jpegWithEmbeddedMarker.insert(contentsOf: [0xff, 0xe2, 0x00, 0x04, 0xff, 0xd9], at: 2)
+        let jpegWithTrailingData = jpegWithEmbeddedMarker + Data([0x10, 0x20])
+        // PNG with valid chunk lengths, checksums, and IEND but an invalid zlib stream in IDAT.
+        let brokenPixelsPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAIAAAASFvFNAAAAH0lEQVQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEuCJHQAAAABJRU5ErkJggg==")!
+        let invalidResponses: [(label: String, bytes: Data)] = [
+            ("empty response", Data()),
+            ("HTML error page", Data("<!doctype html><title>Upstream error</title>".utf8)),
+            ("JPEG with truncated scan", Data(jpeg.dropLast(8))),
+            ("JPEG without EOI", Data(jpeg.dropLast(2))),
+            ("JPEG with EOI only inside an APP segment", Data(jpegWithEmbeddedMarker.dropLast(2))),
+            ("PNG with truncated image data", Data(newPage.dropLast(25))),
+            ("PNG without IEND", Data(newPage.dropLast(12))),
+            ("nonempty unrecognized bytes", Data([0x31, 0x80, 0xfe, 0x00, 0x4f, 0x68])),
+            ("PNG with undecodable image data", brokenPixelsPNG)
+        ]
+        var wronglyAccepted: [String] = []
+        for (index, response) in invalidResponses.enumerated() {
+            let store = PocketMediaStore(storageRoot: root)
+            let chapter = fixtureChapter("invalid-incoming-image-\(index)")
+            let prepared = try await store.prepareDownload(fixtureManga, chapter: chapter, in: scope)
+            let token = try generation(of: prepared)
+            let partial = try await store.savePage(oldPage, number: 1, bookID: chapter.id, generation: token, in: scope)
+            do {
+                _ = try await store.savePage(response.bytes, number: 2, bookID: chapter.id, generation: token, in: scope)
+                wronglyAccepted.append(response.label)
+                continue
+            } catch PocketMediaError.invalidPage {
+                // A rejected network response should leave no page file or receipt behind.
+            }
+
+            let reopened = PocketMediaStore(storageRoot: root)
+            let current = await reopened.download(bookID: chapter.id, in: scope)
+            let pageDirectory = bookDirectory(root: root, scope: scope, bookID: chapter.id)
+                .appendingPathComponent("generations").appendingPathComponent(token.uuidString)
+            try check(current?.pagesSaved == 1 && current?.bytes == Int64(oldPage.count) && current?.isComplete == false
+                       && current?.pageReceipts == partial.pageReceipts && current?.nextMissingPage == 2,
+                      "Rejected \(response.label) must leave progress and healthy receipts unchanged.")
+            try check(!FileManager.default.fileExists(atPath: pageDirectory.appendingPathComponent("2.page").path),
+                      "Rejected \(response.label) must never create a formal page file.")
+            try check(await reopened.downloadedPage(1, bookID: chapter.id, in: scope) == oldPage,
+                      "Rejected \(response.label) must leave the healthy page readable.")
+            try check(await reopened.downloadedPage(2, bookID: chapter.id, in: scope) == nil,
+                      "Rejected \(response.label) must not be available as a healthy page.")
+            let replacement = index.isMultiple(of: 2) ? jpegWithTrailingData : newPage
+            let complete = try await reopened.savePage(replacement, number: 2, bookID: chapter.id, generation: token, in: scope)
+            try check(complete.isComplete && complete.pagesSaved == 2,
+                      "A healthy retry must complete the same download after \(response.label).")
+            try check(await reopened.downloadedPage(2, bookID: chapter.id, in: scope) == replacement,
+                      "A healthy JPEG or PNG retry must be readable offline.")
+            print("Incoming image PASS: rejected \(response.label), preserved page 1, completed on valid retry.")
+        }
+        try check(wronglyAccepted.isEmpty, "Storage accepted invalid incoming images: \(wronglyAccepted.joined(separator: ", ")).")
+    }
+
+    private static func jpegFixture() throws -> Data {
+        let bytes = NSMutableData()
+        guard let source = CGImageSourceCreateWithData(newPage as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let destination = CGImageDestinationCreateWithData(bytes, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw CheckFailure("Could not set up a generated JPEG fixture.")
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        try check(CGImageDestinationFinalize(destination), "Could not encode a generated JPEG fixture.")
+        let jpeg = bytes as Data
+        try check(jpeg.suffix(2).elementsEqual([0xff, 0xd9]), "The fixture JPEG must end with EOI.")
+        return jpeg
     }
 
     private static func checkCorruptDownload(root: URL, scope: PocketProgressScope, pages: Int) async throws {
