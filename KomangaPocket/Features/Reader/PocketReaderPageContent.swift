@@ -727,13 +727,16 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         let initialSpeed = min(max(forwardVelocity, 0), maximumSpeed)
         let travelFraction = min(distance / viewport.width, 1)
         let naturalDuration = min(0.16 + 0.16 * travelFraction, 0.27)
-        // The cubic's peak speed is bounded by the larger of the starting speed
-        // and 1.5 times the average speed. Limit both without changing finger tracking.
-        let duration = max(naturalDuration, 1.5 * distance / maximumSpeed)
-        let initialSlope = min(initialSpeed * duration / distance, 3)
+        // The curve never exceeds the larger of its starting speed and twice its average speed.
+        let duration = max(naturalDuration, 2 * distance / maximumSpeed)
+        let initialSlope = min(initialSpeed * duration / distance, 4)
         pageSettle = PageSettle(start: start, end: end, startedAt: CACurrentMediaTime(),
                                duration: CFTimeInterval(duration), initialSlope: initialSlope)
         let link = CADisplayLink(target: self, selector: #selector(advancePageSettle(_:)))
+        if let refreshRate = window?.windowScene?.screen.maximumFramesPerSecond, refreshRate > 60 {
+            let maximum = Float(refreshRate)
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: maximum, preferred: maximum)
+        }
         settleDisplayLink = link
         link.add(to: .main, forMode: .common)
     }
@@ -742,8 +745,10 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         guard let pageSettle else { return }
         let progress = CGFloat(min(max((link.targetTimestamp - pageSettle.startedAt) / pageSettle.duration, 0), 1))
         let remaining = 1 - progress
-        let easedProgress = progress * progress * (3 - 2 * progress)
-            + pageSettle.initialSlope * progress * remaining * remaining
+        // Match the release speed, then ease both velocity and acceleration to zero at the page edge.
+        let remainingSquared = remaining * remaining
+        let easedProgress = progress * progress * (1 + 2 * remaining + 3 * remainingSquared)
+            + pageSettle.initialSlope * progress * remainingSquared * remaining
         let x = pageSettle.start.x + (pageSettle.end.x - pageSettle.start.x) * easedProgress
         setContentOffset(CGPoint(x: x, y: pageSettle.end.y), animated: false)
         if progress == 1 { finishPaging() }
@@ -798,7 +803,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         if index != selectedIndex {
             tiles[selectedIndex]?.resetZoom()
             selectedIndex = index
-            layoutTiles(around: index)
+            // The scrolling window already contains the arriving page and moves when needed.
             onSelect?(index, images[index] ?? [])
         }
     }
@@ -955,6 +960,7 @@ private final class PocketZoomingScrollView: UIScrollView, UIScrollViewDelegate 
         let maxY = max(minY, contentSize.height - bounds.height + contentInset.bottom)
         let x = focus.map { $0.x * contentSize.width - bounds.width / 2 } ?? minX
         let y = focus.map { $0.y * contentSize.height - bounds.height / 2 } ?? minY
-        contentOffset = CGPoint(x: min(max(x, minX), maxX), y: min(max(y, minY), maxY))
+        let offset = CGPoint(x: min(max(x, minX), maxX), y: min(max(y, minY), maxY))
+        if contentOffset != offset { contentOffset = offset }
     }
 }
