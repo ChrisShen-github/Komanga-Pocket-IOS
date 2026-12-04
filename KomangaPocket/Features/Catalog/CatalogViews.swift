@@ -220,7 +220,7 @@ struct PocketCatalogLibrary: View {
                 .scrollDismissesKeyboard(.interactively)
                 .refreshable { await onRefresh() }
                 .safeAreaInset(edge: .top, spacing: 0) { libraryHeader }
-                .safeAreaInset(edge: .bottom, spacing: 0) { PocketScrollEdge(edge: .bottom) }
+                .modifier(PocketCatalogBottomEdge())
             } else {
                 PocketDisconnectedCatalog(onAddServer: onAddServer, onRefresh: onRefresh)
             }

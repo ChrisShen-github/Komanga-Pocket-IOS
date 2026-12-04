@@ -42,7 +42,7 @@ struct PocketCatalogHome: View {
             .background(PocketTheme.canvas.ignoresSafeArea())
             .refreshable { await onRefresh() }
             .safeAreaInset(edge: .top, spacing: 0) { PocketScrollEdge(edge: .top) }
-            .safeAreaInset(edge: .bottom, spacing: 0) { PocketScrollEdge(edge: .bottom) }
+            .modifier(PocketCatalogBottomEdge())
         } else {
             PocketDisconnectedCatalog(onAddServer: onAddServer, onRefresh: onRefresh)
         }

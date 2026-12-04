@@ -111,6 +111,21 @@ struct PocketScrollEdge: View {
     }
 }
 
+struct PocketCatalogBottomEdge: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), horizontalSizeClass != .regular {
+            // The floating tab bar draws its own transition over the scroll content.
+            content.scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                PocketScrollEdge(edge: .bottom)
+            }
+        }
+    }
+}
+
 struct PocketPrimaryButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
