@@ -365,7 +365,7 @@ struct PocketCollectionTabs: View {
             PocketPagePipeline(scope: scope, pageCount: chapter.pageCount,
                                readAhead: PocketReadAhead(rawValue: readAheadPages) ?? .standard) { number in
                 guard scope == connection.progressScope else { throw CancellationError() }
-                return try await connection.downloadPage(chapter, number: number)
+                return try await connection.readerPage(chapter, number: number)
             }
         }
         reading = ReadingSelection(manga: manga, chapter: isDemo ? chapter : progress.chapterForReading(chapter), pipeline: pipeline)

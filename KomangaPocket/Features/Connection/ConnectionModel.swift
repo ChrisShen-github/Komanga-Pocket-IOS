@@ -254,22 +254,37 @@ final class ConnectionModel {
         return result
     }
 
-    func page(_ number: Int, bookID: String) async throws -> PocketArtwork {
+    private func pageData(_ number: Int, bookID: String, cachingFor chapter: PocketChapter? = nil) async throws -> Data {
+        try Task.checkCancellation()
         guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
-        if let data = await media.downloadedPage(number, bookID: bookID, in: scope), scope == progressScope {
-            return .bytes(data)
-        }
+        let saved = await media.downloadedPage(number, bookID: bookID, in: scope)
+        try Task.checkCancellation()
         guard scope == progressScope else { throw CancellationError() }
+        if let saved { return saved }
+        if let chapter {
+            let cached = await media.cachedReaderPage(number, chapter: chapter, in: scope)
+            try Task.checkCancellation()
+            guard scope == progressScope else { throw CancellationError() }
+            if let cached { return cached }
+        }
         let result = try await client.page(number, bookID: bookID, at: scope.server, credentials: credentials)
         try Task.checkCancellation()
         guard scope == progressScope else { throw CancellationError() }
-        return result
+        guard case .bytes(let bytes) = result else { throw KomgaConnectionError.pageUnavailable }
+        if let chapter {
+            try? await media.cacheReaderPage(bytes, number: number, chapter: chapter, in: scope)
+            try Task.checkCancellation()
+            guard scope == progressScope else { throw CancellationError() }
+        }
+        return bytes
+    }
+
+    func readerPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
+        try await pageData(number, bookID: chapter.id, cachingFor: chapter)
     }
 
     func downloadPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
-        let artwork = try await page(number, bookID: chapter.id)
-        guard case .bytes(let bytes) = artwork else { throw KomgaConnectionError.pageUnavailable }
-        return bytes
+        try await pageData(number, bookID: chapter.id)
     }
 
     func readProgress(bookID: String, scope: PocketProgressScope) async throws -> PocketServerProgress? {

@@ -31,7 +31,7 @@ actor PocketMediaStore {
         case full
     }
 
-    private struct CoverEntry {
+    private struct CacheEntry {
         let url: URL
         let bytes: Int64
         var lastUsed: Date
@@ -47,7 +47,11 @@ actor PocketMediaStore {
     private let maximumCoverFiles = 800
     private let maximumSingleCoverBytes = 4 * 1_024 * 1_024
     private let maximumCatalogBytes = 32 * 1_024 * 1_024
-    private var coverEntries: [URL: CoverEntry]?
+    private let maximumReaderPageBytes: Int64 = 384 * 1_024 * 1_024
+    private let maximumReaderPageFiles = 1_200
+    private let maximumSingleReaderPageBytes = 24 * 1_024 * 1_024
+    private var coverEntries: [URL: CacheEntry]?
+    private var readerPageEntries: [URL: CacheEntry]?
 
     func catalog(in scope: PocketProgressScope) -> PocketCachedCatalog? {
         guard let directory = cacheDirectory(in: scope) else { return nil }
@@ -92,7 +96,7 @@ actor PocketMediaStore {
     func coverWarmupStatus(for seriesID: String, in scope: PocketProgressScope) -> CoverWarmupStatus {
         guard let url = coverURL(for: seriesID, in: scope) else { return .full }
         if files.fileExists(atPath: url.path) { return .cached }
-        var entries = coverEntries ?? indexCovers()
+        var entries = coverEntries ?? indexCacheFiles(extension: "cover")
         entries.removeValue(forKey: url)
         coverEntries = entries
         let bytes = entries.values.reduce(Int64(0)) { $0 + $1.bytes }
@@ -106,7 +110,7 @@ actor PocketMediaStore {
         try Task.checkCancellation()
         guard let url = coverURL(for: seriesID, in: scope) else { throw PocketMediaError.storageUnavailable }
         guard bytes.count <= maximumSingleCoverBytes, Self.isCompleteImage(bytes) else { return }
-        var entries = coverEntries ?? indexCovers()
+        var entries = coverEntries ?? indexCacheFiles(extension: "cover")
         if !allowsEviction {
             let otherBytes = entries.values.reduce(Int64(0)) { $0 + $1.bytes } - (entries[url]?.bytes ?? 0)
             guard entries.count < maximumCoverFiles || entries[url] != nil,
@@ -114,7 +118,7 @@ actor PocketMediaStore {
         }
         try write(bytes, at: url)
         try? files.setAttributes([.creationDate: Date.now], ofItemAtPath: url.path)
-        entries[url] = CoverEntry(url: url, bytes: Int64(bytes.count), lastUsed: .now)
+        entries[url] = CacheEntry(url: url, bytes: Int64(bytes.count), lastUsed: .now)
         var total = entries.values.reduce(Int64(0)) { $0 + $1.bytes }
         if total > maximumCoverBytes || entries.count > maximumCoverFiles {
             for entry in entries.values.sorted(by: { $0.lastUsed < $1.lastUsed }) {
@@ -131,6 +135,62 @@ actor PocketMediaStore {
         coverEntries = entries
     }
 
+    func cachedReaderPage(_ number: Int, chapter: PocketChapter, in scope: PocketProgressScope) -> Data? {
+        guard let directory = readerCacheDirectory(number, chapter: chapter, in: scope) else { return nil }
+        let revision = chapter.fileLastModified ?? readerCacheRevision(in: directory)
+        let url = readerCachePageURL(number, in: directory, revision: revision)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard data.count <= maximumSingleReaderPageBytes, Self.isCompleteImage(data) else {
+            try? removeIfPresent(url)
+            readerPageEntries?.removeValue(forKey: url)
+            return nil
+        }
+        let now = Date.now
+        if let used = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+           now.timeIntervalSince(used) > 60 {
+            try? files.setAttributes([.modificationDate: now], ofItemAtPath: url.path)
+        }
+        readerPageEntries?[url]?.lastUsed = now
+        return data
+    }
+
+    func cacheReaderPage(_ bytes: Data, number: Int, chapter: PocketChapter, in scope: PocketProgressScope) throws {
+        try Task.checkCancellation()
+        guard bytes.count <= maximumSingleReaderPageBytes, Self.isCompleteImage(bytes),
+              let directory = readerCacheDirectory(number, chapter: chapter, in: scope) else { return }
+        let previousRevision = readerCacheRevision(in: directory)
+        let revision = chapter.fileLastModified ?? previousRevision
+        let url = readerCachePageURL(number, in: directory, revision: revision)
+        var entries = readerPageEntries ?? indexCacheFiles(extension: "readerpage")
+        try write(bytes, at: url)
+        if let revision, revision != previousRevision {
+            try? write(Data(revision.utf8), at: readerCacheRevisionURL(in: directory))
+        }
+        entries[url] = CacheEntry(url: url, bytes: Int64(bytes.count), lastUsed: .now)
+        var total = entries.values.reduce(Int64.zero) { $0 + $1.bytes }
+        if total > maximumReaderPageBytes || entries.count > maximumReaderPageFiles {
+            var affectedDirectories: Set<URL> = []
+            for entry in entries.values.sorted(by: { $0.lastUsed < $1.lastUsed }) {
+                guard total > maximumReaderPageBytes || entries.count > maximumReaderPageFiles else { break }
+                guard (try? removeIfPresent(entry.url)) != nil else { continue }
+                entries.removeValue(forKey: entry.url)
+                affectedDirectories.insert(entry.url.deletingLastPathComponent())
+                total -= entry.bytes
+            }
+            let remaining = Set(entries.keys.map { $0.deletingLastPathComponent() })
+            let emptied = affectedDirectories.subtracting(remaining)
+            for directory in emptied {
+                try? removeIfPresent(directory)
+            }
+            let remainingChapters = Set(remaining.map { $0.deletingLastPathComponent() })
+            let affectedChapters = Set(emptied.map { $0.deletingLastPathComponent() })
+            for directory in affectedChapters.subtracting(remainingChapters) {
+                try? removeIfPresent(directory)
+            }
+        }
+        readerPageEntries = entries
+    }
+
     func cacheSize(in scope: PocketProgressScope) -> Int64 {
         guard let directory = cacheDirectory(in: scope),
               let contents = files.enumerator(at: directory,
@@ -143,6 +203,7 @@ actor PocketMediaStore {
         guard let directory = cacheDirectory(in: scope) else { throw PocketMediaError.storageUnavailable }
         try removeIfPresent(directory)
         coverEntries = nil
+        readerPageEntries = nil
     }
 
     func removeAccount(in scope: PocketProgressScope) throws {
@@ -281,16 +342,16 @@ actor PocketMediaStore {
         return PageInventory(contiguousPages: contiguous, bytes: bytes)
     }
 
-    private func indexCovers() -> [URL: CoverEntry] {
+    private func indexCacheFiles(extension pathExtension: String) -> [URL: CacheEntry] {
         guard let root = cacheRoot(),
               let contents = files.enumerator(at: root,
                                                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
                                                options: [.skipsHiddenFiles]) else { return [:] }
-        var entries: [URL: CoverEntry] = [:]
-        for case let url as URL in contents where url.pathExtension == "cover" {
+        var entries: [URL: CacheEntry] = [:]
+        for case let url as URL in contents where url.pathExtension == pathExtension {
             guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .contentModificationDateKey]),
                   values.isRegularFile == true, let size = values.fileSize else { continue }
-            entries[url] = CoverEntry(url: url, bytes: Int64(size), lastUsed: values.contentModificationDate ?? .distantPast)
+            entries[url] = CacheEntry(url: url, bytes: Int64(size), lastUsed: values.contentModificationDate ?? .distantPast)
         }
         return entries
     }
@@ -321,6 +382,26 @@ actor PocketMediaStore {
     private func chapterIndexURL(for mangaID: String, in directory: URL) -> URL {
         directory.appending(path: "Chapters", directoryHint: .isDirectory)
             .appending(path: "\(Self.key(for: mangaID)).json")
+    }
+
+    private func readerCacheDirectory(_ number: Int, chapter: PocketChapter, in scope: PocketProgressScope) -> URL? {
+        guard number > 0, number <= chapter.pageCount, !chapter.id.isEmpty,
+              let root = cacheDirectory(in: scope) else { return nil }
+        return root.appending(path: "ReaderPages", directoryHint: .isDirectory)
+            .appending(path: "\(Self.key(for: chapter.id))-\(chapter.pageCount)", directoryHint: .isDirectory)
+    }
+
+    private func readerCacheRevisionURL(in directory: URL) -> URL {
+        directory.appending(path: "version")
+    }
+
+    private func readerCacheRevision(in directory: URL) -> String? {
+        try? String(contentsOf: readerCacheRevisionURL(in: directory), encoding: .utf8)
+    }
+
+    private func readerCachePageURL(_ number: Int, in directory: URL, revision: String?) -> URL {
+        directory.appending(path: revision.map { Self.key(for: $0) } ?? "unversioned", directoryHint: .isDirectory)
+            .appending(path: "\(number).readerpage")
     }
 
     private func downloadDirectory(for bookID: String, in scope: PocketProgressScope) -> URL? {

@@ -16,7 +16,7 @@ struct MediaReadingChecks {
             try? await store.removeAccount(in: scope)
             throw error
         }
-        print("Incremental catalog, disk cache, cover warmup, complete offline downloads, cache isolation, and reader prefetch passed.")
+        print("Incremental catalog, disk cache, cover warmup, complete offline downloads, cached page reopens, and reader prefetch passed.")
     }
 
     private static func checkMedia(_ store: PocketMediaStore, scope: PocketProgressScope, foreignScope: PocketProgressScope) async throws {
@@ -46,6 +46,30 @@ struct MediaReadingChecks {
         precondition(snapshot?.items == [manga] && cover == image && chapters == [chapter] && foreignCatalog == nil)
         precondition(snapshot?.watermark == initialSnapshot.watermark && snapshot?.libraries == initialSnapshot.libraries)
 
+        var versionedChapter = chapter
+        versionedChapter.fileLastModified = "2026-01-01T01:00:00Z"
+        try await store.cacheReaderPage(image, number: 1, chapter: versionedChapter, in: scope)
+        let fromDisk = await reopened.cachedReaderPage(1, chapter: versionedChapter, in: scope)
+        let unversionedHistory = await reopened.cachedReaderPage(1, chapter: chapter, in: scope)
+        let foreignReaderPage = await reopened.cachedReaderPage(1, chapter: versionedChapter, in: foreignScope)
+        precondition(fromDisk == image && unversionedHistory == image && foreignReaderPage == nil)
+
+        var updatedChapter = versionedChapter
+        updatedChapter.fileLastModified = "2026-01-02T01:00:00Z"
+        let outdated = await reopened.cachedReaderPage(1, chapter: updatedChapter, in: scope)
+        precondition(outdated == nil, "A changed source file must not reuse pages from the previous revision.")
+        try await reopened.cacheReaderPage(Data([1, 2, 3]), number: 2, chapter: updatedChapter, in: scope)
+        let invalidPage = await reopened.cachedReaderPage(2, chapter: updatedChapter, in: scope)
+        let originalStillCached = await reopened.cachedReaderPage(1, chapter: versionedChapter, in: scope)
+        precondition(invalidPage == nil && originalStillCached == image)
+        try await reopened.cacheReaderPage(image, number: 2, chapter: updatedChapter, in: scope)
+        let freshPage = await reopened.cachedReaderPage(2, chapter: updatedChapter, in: scope)
+        let oldPageAfterReplacement = await reopened.cachedReaderPage(1, chapter: chapter, in: scope)
+        let currentHistoryPage = await reopened.cachedReaderPage(2, chapter: chapter, in: scope)
+        let lastRevisionPage = await reopened.cachedReaderPage(1, chapter: versionedChapter, in: scope)
+        precondition(freshPage == image && oldPageAfterReplacement == nil
+                     && currentHistoryPage == image && lastRevisionPage == image)
+
         _ = try await reopened.prepareDownload(manga, chapter: chapter, in: scope)
         let partial = try await reopened.savePage(image, number: 1, bookID: chapter.id, in: scope)
         let incompletePage = await reopened.downloadedPage(1, bookID: chapter.id, in: scope)
@@ -58,8 +82,10 @@ struct MediaReadingChecks {
         try await restarted.clearCache(in: scope)
         let downloaded = await restarted.downloadedPage(1, bookID: chapter.id, in: scope)
         let clearedCatalog = await restarted.catalog(in: scope)
+        let clearedReaderPage = await restarted.cachedReaderPage(2, chapter: updatedChapter, in: scope)
         let foreignPage = await restarted.downloadedPage(1, bookID: chapter.id, in: foreignScope)
-        precondition(complete.isComplete && downloaded == image && clearedCatalog == nil && foreignPage == nil)
+        precondition(complete.isComplete && downloaded == image && clearedCatalog == nil
+                     && clearedReaderPage == nil && foreignPage == nil)
     }
 
     private static func checkCatalogDelta() throws {

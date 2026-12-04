@@ -53,13 +53,15 @@ struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
     var serverProgress: PocketServerProgress? = nil
     var hasServerProgressSnapshot = false
     var isEPUB = false
+    var fileLastModified: String? = nil
 
     var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
 
     func showing(page: Int?, isRead: Bool? = nil) -> PocketChapter {
         PocketChapter(
             id: id, title: title, pageCount: pageCount, currentPage: page, isRead: isRead ?? self.isRead,
-            serverProgress: serverProgress, hasServerProgressSnapshot: hasServerProgressSnapshot, isEPUB: isEPUB
+            serverProgress: serverProgress, hasServerProgressSnapshot: hasServerProgressSnapshot,
+            isEPUB: isEPUB, fileLastModified: fileLastModified
         )
     }
 }
