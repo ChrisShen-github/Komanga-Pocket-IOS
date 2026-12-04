@@ -39,6 +39,7 @@ struct PocketCollectionTabs: View {
     @State private var libraryPresentation: PocketCatalogLibraryState
     @State private var tab: Tab
     @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
+    @State private var requestedSidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
@@ -257,6 +258,15 @@ struct PocketCollectionTabs: View {
                 }
             }
             .navigationSplitViewStyle(.balanced)
+            .task(id: sidebarVisibility) {
+                // iPadOS can change the native column preference while rotating.
+                let requested = requestedSidebarVisibility
+                guard sidebarVisibility != requested else { return }
+                await Task.yield()
+                guard !Task.isCancelled, requestedSidebarVisibility == requested,
+                      sidebarVisibility != requested else { return }
+                sidebarVisibility = requested
+            }
         } else {
             if #available(iOS 26.0, *) {
                 compactTabs
@@ -270,7 +280,9 @@ struct PocketCollectionTabs: View {
     private func sidebarControl(expand: Bool) -> some View {
         Button {
             withAnimation(reduceMotion ? nil : PocketMotion.layout) {
-                sidebarVisibility = expand ? .all : .detailOnly
+                let visibility: NavigationSplitViewVisibility = expand ? .all : .detailOnly
+                requestedSidebarVisibility = visibility
+                sidebarVisibility = visibility
             }
         } label: {
             Image(systemName: "sidebar.leading")
