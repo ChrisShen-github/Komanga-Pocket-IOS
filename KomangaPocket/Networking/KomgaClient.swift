@@ -235,7 +235,22 @@ struct KomgaClient: Sendable {
         }
     }
 
-    func page(_ number: Int, bookID: String, at address: URL, credentials: ServerCredentials) async throws -> PocketArtwork {
+    func downloadChapter(bookID: String, at address: URL, credentials: ServerCredentials) async throws -> PocketChapter {
+        guard Self.validIdentifier(bookID) else { throw KomgaConnectionError.contentUnavailable }
+        let baseURL = try Self.serverURL(from: address.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let book: KomgaBookRecord = try await json(
+            "api/v1/books/\(bookID)", at: baseURL, using: authentication, session: Self.apiSession, target: .downloadChapter
+        )
+        guard book.id == bookID else { throw KomgaConnectionError.invalidResponse }
+        guard !book.deleted else { throw KomgaConnectionError.contentUnavailable }
+        return book.chapter
+    }
+
+    func page(
+        _ number: Int, bookID: String, at address: URL, credentials: ServerCredentials,
+        reloadForDownload: Bool = false
+    ) async throws -> PocketArtwork {
         try Task.checkCancellation()
         guard number > 0, Self.validIdentifier(bookID) else {
             throw KomgaConnectionError.pageUnavailable
@@ -244,7 +259,7 @@ struct KomgaClient: Sendable {
         let authentication = try Self.authentication(for: credentials)
         let bytes = try await image(
             "api/v1/books/\(bookID)/pages/\(number)", at: baseURL, using: authentication, session: Self.apiSession,
-            query: [URLQueryItem(name: "convert", value: "jpeg")], target: .page
+            query: [URLQueryItem(name: "convert", value: "jpeg")], target: reloadForDownload ? .downloadPage : .page
         )
         return .bytes(bytes)
     }
@@ -255,9 +270,13 @@ struct KomgaClient: Sendable {
         case catalog
         case recents
         case chapters
+        case downloadChapter
         case cover
         case page
+        case downloadPage
         case progress
+
+        var isPage: Bool { self == .page || self == .downloadPage }
     }
 
     private enum RequestMethod: String {
@@ -339,6 +358,10 @@ struct KomgaClient: Sendable {
         request.httpMethod = method.rawValue
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue(authentication.value, forHTTPHeaderField: authentication.field)
+        if target == .downloadChapter || target == .downloadPage {
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
+        }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -403,14 +426,14 @@ struct KomgaClient: Sendable {
             switch target {
             case .identity: throw KomgaConnectionError.signInForbidden
             case .libraries: throw KomgaConnectionError.librariesForbidden
-            case .catalog, .recents, .chapters, .cover, .progress: throw KomgaConnectionError.contentForbidden
-            case .page: throw KomgaConnectionError.pageForbidden
+            case .catalog, .recents, .chapters, .downloadChapter, .cover, .progress: throw KomgaConnectionError.contentForbidden
+            case .page, .downloadPage: throw KomgaConnectionError.pageForbidden
             }
-        case 400 where target == .page, 404 where target == .page:
+        case 400 where target.isPage, 404 where target.isPage:
             throw KomgaConnectionError.pageUnavailable
         case 400 where target == .progress && method == .patch:
             throw KomgaConnectionError.progressRejected
-        case 404 where target == .progress:
+        case 404 where target == .progress || target == .downloadChapter:
             throw KomgaConnectionError.contentUnavailable
         case 404, 405, 410:
             throw KomgaConnectionError.endpointUnavailable
@@ -553,6 +576,13 @@ enum KomgaConnectionError: LocalizedError {
     case secureConnectionFailed
     case unreachable
     case unexpectedStatus(Int)
+
+    var isOfflineTransport: Bool {
+        switch self {
+        case .networkUnavailable, .unreachable, .timeout: true
+        default: false
+        }
+    }
 
     var errorDescription: String? {
         switch self {

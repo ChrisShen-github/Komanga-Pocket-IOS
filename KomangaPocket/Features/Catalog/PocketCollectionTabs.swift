@@ -728,7 +728,7 @@ private struct PocketDetailRoute: View {
             .confirmationDialog("删除这份下载？", isPresented: removalPresented, presenting: removingDownload) { chapter in
                 Button("删除下载", role: .destructive) { Task { await connection.downloads.remove(chapter.id) } }
             } message: { chapter in
-                Text(chapter.title)
+                Text("将删除「\(chapter.title)」在此设备上保存的所有下载版本。")
             }
     }
 
@@ -816,31 +816,46 @@ private struct PocketDetailRoute: View {
 
     private func downloadStatus(_ chapter: PocketChapter) -> String? {
         guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return nil }
-        switch connection.downloads.status(for: item) {
+        let progress = "\(item.pagesSaved)/\(item.chapter.pageCount) 页"
+        switch connection.downloads.status(for: item, currentChapter: chapter) {
         case .downloaded: return "已下载"
-        case .downloading: return "下载中 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .downloading: return "下载中 · \(progress)"
+        case .repairing: return "正在修复 · \(progress)"
+        case .damaged: return "存在损坏页面 · \(progress)"
+        case .partial: return "部分下载 · \(progress)"
         case .queued: return "等待下载"
-        case .paused: return "已暂停 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .paused: return "已暂停 · \(progress)"
+        case .outdated: return "下载版本已过期 · 已保留旧版"
+        case .legacy: return "旧下载 · 版本未确认"
         case .failed(let message): return "下载失败。\(message)"
         }
     }
 
     private func downloadActionTitle(_ chapter: PocketChapter) -> String? {
-        if connection.downloads.isDownloaded(chapter.id) { return "删除下载" }
+        if connection.downloads.isDownloaded(chapter) { return "删除下载" }
         if connection.downloads.isDownloading(chapter.id) { return "暂停下载" }
         guard !chapter.isEPUB, chapter.pageCount > 0, connection.profile?.account.canStreamPages == true else { return nil }
-        return connection.downloads.items.contains { $0.id == chapter.id } ? "继续下载" : "下载章节"
+        guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return "下载章节" }
+        return switch connection.downloads.status(for: item, currentChapter: chapter) {
+        case .outdated, .legacy: "下载当前版本"
+        case .damaged: "修复损坏页"
+        case .failed: "重试下载"
+        default: "继续下载"
+        }
     }
 
     private func performDownloadAction(_ chapter: PocketChapter) {
-        if connection.downloads.isDownloaded(chapter.id) {
+        if connection.downloads.isDownloaded(chapter) {
             removingDownload = chapter
         } else if connection.downloads.isDownloading(chapter.id) {
             connection.downloads.pause(chapter.id)
         } else {
-            connection.downloads.download(manga, chapter: chapter) { chapter, number in
-                try await connection.downloadPage(chapter, number: number)
-            }
+            connection.downloads.download(
+                manga,
+                chapter: chapter,
+                loadChapter: { chapter in try await connection.offlineDownloadChapter(chapter) },
+                loadPage: { chapter, number in try await connection.downloadPage(chapter, number: number) }
+            )
         }
     }
 }

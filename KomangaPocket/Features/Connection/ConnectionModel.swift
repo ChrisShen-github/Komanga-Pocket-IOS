@@ -251,27 +251,37 @@ final class ConnectionModel {
         try Task.checkCancellation()
         guard scope == progressScope else { throw CancellationError() }
         try? await media.saveChapters(result, for: mangaID, in: scope)
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        await downloads.noteChapters(result, in: scope)
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
         return result
     }
 
-    private func pageData(_ number: Int, bookID: String, cachingFor chapter: PocketChapter? = nil) async throws -> Data {
+    func readerPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
         try Task.checkCancellation()
         guard let scope = progressScope, let credentials else { throw CatalogAccessError.notConnected }
-        let saved = await media.downloadedPage(number, bookID: bookID, in: scope)
-        try Task.checkCancellation()
-        guard scope == progressScope else { throw CancellationError() }
-        if let saved { return saved }
-        if let chapter {
+        let wasOffline = !networkAvailable
+        let stored = try await offlinePage(chapter, number: number, in: scope, allowsLegacy: wasOffline)
+        if let data = stored.data { return data }
+        if !stored.hasDownload {
             let cached = await media.cachedReaderPage(number, chapter: chapter, in: scope)
             try Task.checkCancellation()
             guard scope == progressScope else { throw CancellationError() }
             if let cached { return cached }
         }
-        let result = try await client.page(number, bookID: bookID, at: scope.server, credentials: credentials)
-        try Task.checkCancellation()
-        guard scope == progressScope else { throw CancellationError() }
-        guard case .bytes(let bytes) = result else { throw KomgaConnectionError.pageUnavailable }
-        if let chapter {
+
+        let bytes: Data
+        do {
+            bytes = try await requestPage(chapter, number: number, in: scope, credentials: credentials,
+                                          reloadForDownload: stored.hasDownload)
+        } catch let error as KomgaConnectionError where stored.hasDownload && !wasOffline && error.isOfflineTransport {
+            let snapshot = try await offlinePage(chapter, number: number, in: scope, allowsLegacy: true)
+            if let data = snapshot.data { return data }
+            throw error
+        }
+        if !stored.hasDownload {
             try? await media.cacheReaderPage(bytes, number: number, chapter: chapter, in: scope)
             try Task.checkCancellation()
             guard scope == progressScope else { throw CancellationError() }
@@ -279,12 +289,43 @@ final class ConnectionModel {
         return bytes
     }
 
-    func readerPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
-        try await pageData(number, bookID: chapter.id, cachingFor: chapter)
+    private func offlinePage(
+        _ chapter: PocketChapter, number: Int, in scope: PocketProgressScope, allowsLegacy: Bool
+    ) async throws -> (data: Data?, hasDownload: Bool) {
+        let stored = await media.readDownloadPage(
+            number, bookID: chapter.id, in: scope, expectedRevision: chapter.downloadRevision,
+            allowsLegacy: allowsLegacy, expectedPageCount: chapter.pageCount
+        )
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        if let updated = stored.updated { downloads.applyReadHealth(updated, in: scope) }
+        return (stored.data, stored.hasDownload)
+    }
+
+    func offlineDownloadChapter(_ chapter: PocketChapter) async throws -> PocketChapter {
+        let (scope, credentials, _) = try authorizedCatalog()
+        let latest = try await client.downloadChapter(bookID: chapter.id, at: scope.server, credentials: credentials)
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        return latest
     }
 
     func downloadPage(_ chapter: PocketChapter, number: Int) async throws -> Data {
-        try await pageData(number, bookID: chapter.id)
+        let (scope, credentials, _) = try authorizedCatalog()
+        return try await requestPage(chapter, number: number, in: scope, credentials: credentials, reloadForDownload: true)
+    }
+
+    private func requestPage(
+        _ chapter: PocketChapter, number: Int, in scope: PocketProgressScope, credentials: ServerCredentials,
+        reloadForDownload: Bool
+    ) async throws -> Data {
+        let result = try await client.page(
+            number, bookID: chapter.id, at: scope.server, credentials: credentials, reloadForDownload: reloadForDownload
+        )
+        try Task.checkCancellation()
+        guard scope == progressScope else { throw CancellationError() }
+        guard case .bytes(let bytes) = result else { throw KomgaConnectionError.pageUnavailable }
+        return bytes
     }
 
     func readProgress(bookID: String, scope: PocketProgressScope) async throws -> PocketServerProgress? {

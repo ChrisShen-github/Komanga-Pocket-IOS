@@ -76,7 +76,9 @@ struct PocketAccountView: View {
                         }
                     }
                     NavigationLink("下载") {
-                        PocketDownloadsView(model: connection.downloads, loadPage: { chapter, number in
+                        PocketDownloadsView(model: connection.downloads, loadChapter: { chapter in
+                            try await connection.offlineDownloadChapter(chapter)
+                        }, loadPage: { chapter, number in
                             try await connection.downloadPage(chapter, number: number)
                         }, onOpen: onReadDownload)
                     }
