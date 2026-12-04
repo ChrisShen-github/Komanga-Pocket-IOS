@@ -555,6 +555,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     private var needsAlignment = true
     private var aligning = false
     private var dragStartIndex = 0
+    private var dragStartOffset: CGFloat = 0
     private var pendingSnap: PageSnap?
     private var pageSettle: PageSettle?
     private var settleDisplayLink: CADisplayLink?
@@ -618,10 +619,13 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         pendingSnap = nil
         aligning = true
         stopPageSettle()
-        if isDragging { dragStartIndex = selectedIndex }
         contentSize = CGSize(width: viewport.width * CGFloat(pageCount), height: viewport.height)
         layoutTiles(around: selectedIndex)
         setContentOffset(CGPoint(x: viewport.width * CGFloat(selectedIndex), y: 0), animated: false)
+        if isDragging {
+            dragStartIndex = selectedIndex
+            dragStartOffset = contentOffset.x
+        }
         aligning = false
         if interruptedSnap && !isDragging { onPagingActivityChanged?(false) }
     }
@@ -645,6 +649,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         pendingSnap = nil
         stopPageSettle()
         dragStartIndex = nearestIndex
+        dragStartOffset = contentOffset.x
         onPagingActivityChanged?(true)
     }
 
@@ -657,10 +662,18 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         let predictedPage = (targetContentOffset.pointee.x / width).rounded()
         var targetIndex = Int(min(max(predictedPage, CGFloat(firstIndex)), CGFloat(lastIndex)))
 
-        let dragFraction = contentOffset.x / width - CGFloat(dragStartIndex)
-        if targetIndex == dragStartIndex, abs(dragFraction) >= 0.08, abs(velocity.x) >= 0.35,
-           dragFraction.sign == velocity.x.sign {
-            targetIndex = velocity.x > 0 ? lastIndex : firstIndex
+        // A brief flick can end just as UIKit begins dragging. Include its projected travel.
+        let dragDistance = contentOffset.x - dragStartOffset
+        let projectedTravel = targetContentOffset.pointee.x - contentOffset.x
+        let releaseSpeed = abs(velocity.x)
+        let releaseFollowsDrag = dragDistance.sign == velocity.x.sign
+        let projectedFlick = releaseSpeed >= 0.24 && abs(projectedTravel) >= 22 && projectedTravel.sign == velocity.x.sign
+        let isShortFlick = (abs(dragDistance) < 2 || releaseFollowsDrag)
+            && (projectedFlick || (abs(dragDistance) >= 10 && releaseSpeed >= 0.14))
+        let isDeliberateDrag = abs(dragDistance) >= 36 && (releaseSpeed < 0.14 || releaseFollowsDrag)
+        if targetIndex == dragStartIndex, isShortFlick || isDeliberateDrag {
+            let turnDirection = isShortFlick ? velocity.x : dragDistance
+            targetIndex = turnDirection > 0 ? lastIndex : firstIndex
         }
 
         // The scroll view reports velocity in points per millisecond.
@@ -713,7 +726,7 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         let forwardVelocity = travel > 0 ? pendingSnap.releaseVelocity : -pendingSnap.releaseVelocity
         let initialSpeed = min(max(forwardVelocity, 0), maximumSpeed)
         let travelFraction = min(distance / viewport.width, 1)
-        let naturalDuration = 0.16 + 0.16 * travelFraction
+        let naturalDuration = min(0.16 + 0.16 * travelFraction, 0.27)
         // The cubic's peak speed is bounded by the larger of the starting speed
         // and 1.5 times the average speed. Limit both without changing finger tracking.
         let duration = max(naturalDuration, 1.5 * distance / maximumSpeed)
