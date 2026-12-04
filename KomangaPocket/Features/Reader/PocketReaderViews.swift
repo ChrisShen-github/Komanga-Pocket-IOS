@@ -88,7 +88,7 @@ struct PocketMangaReader: View {
     @State private var pageState: PageState = .loading
     @State private var imageCache = PocketReaderImageCache()
     @State private var swipePreviewDemand: SwipePreviewDemand?
-    @State private var swipePreviewPages = Set<Int>()
+    @State private var swipePreviewImages: [Int: UIImage] = [:]
     @State private var controlsRequested = false
     @State private var settingsPresented = false
     @State private var visiblePage: Int?
@@ -106,11 +106,13 @@ struct PocketMangaReader: View {
     private struct SwipePreviewDemand {
         let anchor: PageRequest
         let target: Int
+        let id = UUID()
     }
 
     private struct SwipePreviewRequest: Hashable {
         let anchor: PageRequest
         let pages: [Int]
+        let demandID: UUID?
     }
 
     private enum PageState {
@@ -167,7 +169,8 @@ struct PocketMangaReader: View {
     private var swipePreviewRequest: SwipePreviewRequest? {
         guard turnGesture == .swipe, mode != .vertical, chapter.pageCount > 0,
               case .ready(let anchor, _) = pageState, anchor == request else { return nil }
-        let preferred = swipePreviewDemand.flatMap { $0.anchor == anchor ? $0.target : nil }
+        let demand = swipePreviewDemand.flatMap { $0.anchor == anchor ? $0 : nil }
+        let preferred = demand?.target
         var targets: [Int] = preferred.map { [$0] } ?? []
         if readAheadPages > 0 {
             for offset in [1, -1] {
@@ -177,9 +180,10 @@ struct PocketMangaReader: View {
                 }
             }
         }
-        return SwipePreviewRequest(anchor: anchor, pages: targets.flatMap {
+        let pages = targets.flatMap {
             mode.pages(containing: $0, total: chapter.pageCount)
-        })
+        }
+        return SwipePreviewRequest(anchor: anchor, pages: pages, demandID: demand?.id)
     }
 
     private var fit: PocketReaderFit { PocketReaderFit(rawValue: storedFit) ?? .automatic }
@@ -242,7 +246,11 @@ struct PocketMangaReader: View {
             if currentRequest.mode != .vertical { await fetchPages(currentRequest) }
         }
         .task(id: previewRequest, priority: .utility) {
-            guard let previewRequest else { return }
+            guard !Task.isCancelled else { return }
+            guard let previewRequest else {
+                if !swipePreviewImages.isEmpty { swipePreviewImages.removeAll() }
+                return
+            }
             await prepareSwipePreview(previewRequest)
         }
         .task(id: currentVisible) {
@@ -291,6 +299,7 @@ struct PocketMangaReader: View {
         } else if case .ready(let loadedRequest, let images) = pageState, loadedRequest == request {
             PocketZoomablePage(
                 images: isRightToLeft ? Array(images.reversed()) : images,
+                presentationRevision: loadedRequest.revision,
                 fit: fit,
                 allowsPageSwipe: turnGesture == .swipe,
                 edgeTapWidth: edgeTapWidth,
@@ -304,8 +313,9 @@ struct PocketMangaReader: View {
             .accessibilityAddTraits(.isImage)
             .accessibilityLabel(pageAccessibilityLabel(for: loadedRequest.pages))
             .accessibilityIdentifier("manga-reader-page")
-            .onAppear { setVisiblePage(loadedRequest.pages.last) }
-            .id(loadedRequest)
+            .onChange(of: loadedRequest, initial: true) { _, updated in
+                setVisiblePage(updated.pages.last)
+            }
         } else {
             GeometryReader { page in
                 ProgressView()
@@ -550,35 +560,38 @@ struct PocketMangaReader: View {
     }
 
     private func requestSwipePreview(_ movesRight: Bool) {
-        guard let target = swipeTarget(movesRight: movesRight) else { return }
+        guard let target = swipeTarget(movesRight: movesRight),
+              swipePreview(movesRight: movesRight)?.isEmpty == true else { return }
         swipePreviewDemand = SwipePreviewDemand(anchor: request, target: target)
     }
 
     private func swipePreview(movesRight: Bool) -> [UIImage]? {
         guard let target = swipeTarget(movesRight: movesRight) else { return nil }
         let pages = mode.pages(containing: target, total: chapter.pageCount)
-        let images = pages.compactMap { number in
-            swipePreviewPages.contains(number) ? imageCache.image(for: number) : nil
-        }
+        let images = pages.compactMap { swipePreviewImages[$0] ?? imageCache.image(for: $0) }
         guard images.count == pages.count else { return [] }
         return isRightToLeft ? Array(images.reversed()) : images
     }
 
     private func prepareSwipePreview(_ previewRequest: SwipePreviewRequest) async {
         guard !isClosing, !Task.isCancelled, request == previewRequest.anchor else { return }
-        swipePreviewPages.formIntersection(Set(previewRequest.pages))
-        for number in previewRequest.pages {
+        let targets = Set(previewRequest.pages)
+        let retained = swipePreviewImages.filter { targets.contains($0.key) }
+        if retained.count != swipePreviewImages.count { swipePreviewImages = retained }
+        for number in previewRequest.pages where swipePreviewImages[number] == nil {
             let image = try? await loadImage(number)
             guard !isClosing, !Task.isCancelled, request == previewRequest.anchor else { return }
-            if image != nil { swipePreviewPages.insert(number) }
+            if let image { swipePreviewImages[number] = image }
         }
     }
 
-    private func handlePageSwipe(_ movesRight: Bool) {
-        if let target = swipeTarget(movesRight: movesRight) { jump(to: target) }
+    private func handlePageSwipe(_ movesRight: Bool, preview: [UIImage]) {
+        guard let target = swipeTarget(movesRight: movesRight) else { return }
+        let images = isRightToLeft ? Array(preview.reversed()) : preview
+        jump(to: target, preview: images)
     }
 
-    private func jump(to number: Int) {
+    private func jump(to number: Int, preview: [UIImage] = []) {
         guard !isClosing, chapter.pageCount > 0 else { return }
         guard (1...chapter.pageCount).contains(number) else { return }
         guard number != pageNumber || (mode == .vertical && visiblePage == nil) else { return }
@@ -591,7 +604,9 @@ struct PocketMangaReader: View {
             setVisiblePage(nil)
             revision += 1
             let targetRequest = request
-            let cached = targetRequest.pages.compactMap(imageCache.image(for:))
+            let cached = preview.count == targetRequest.pages.count ? preview : targetRequest.pages.compactMap {
+                swipePreviewImages[$0] ?? imageCache.image(for: $0)
+            }
             if cached.count == targetRequest.pages.count {
                 pageState = .ready(targetRequest, cached)
             }
