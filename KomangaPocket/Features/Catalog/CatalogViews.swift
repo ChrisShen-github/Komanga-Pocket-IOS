@@ -100,12 +100,20 @@ final class PocketCatalogLibraryState {
         }
     }
 
+    struct Filters {
+        var library: String?
+        var author: String?
+        var tag: String?
+        var readingStatus: PocketMangaReadingStatus?
+        var folder: UUID?
+
+        var count: Int {
+            [library != nil, author != nil, tag != nil, readingStatus != nil, folder != nil].filter { $0 }.count
+        }
+    }
+
     var query = ""
-    var selectedLibrary: String?
-    var selectedAuthor: String?
-    var selectedTag: String?
-    var selectedReadingStatus: PocketMangaReadingStatus?
-    var selectedFolder: UUID?
+    var filters = Filters()
     var order = CatalogOrder.shelf
     private static let layoutPreferenceKey = "pocket.catalogLayout"
     @ObservationIgnored private let remembersLayout: Bool
@@ -130,6 +138,10 @@ struct PocketCatalogLibrary: View {
         case filters, order, layout
 
         var id: Self { self }
+    }
+
+    private enum FilterDestination: Hashable {
+        case author, tag, folder
     }
 
     private struct ActiveFilter: Identifiable {
@@ -157,6 +169,8 @@ struct PocketCatalogLibrary: View {
     @FocusState private var searchFocused: Bool
     @State private var openSheet: CatalogSheet?
     @State private var filterDetent: PresentationDetent = .medium
+    @State private var draftFilters = PocketCatalogLibraryState.Filters()
+    @State private var filterPath: [FilterDestination] = []
 
     private var isWide: Bool { horizontalSizeClass == .regular }
     private var contentWidth: CGFloat { isWide ? 1_040 : 900 }
@@ -165,31 +179,6 @@ struct PocketCatalogLibrary: View {
     private var query: String {
         get { presentationState.query }
         nonmutating set { presentationState.query = newValue }
-    }
-
-    private var selectedLibrary: String? {
-        get { presentationState.selectedLibrary }
-        nonmutating set { presentationState.selectedLibrary = newValue }
-    }
-
-    private var selectedAuthor: String? {
-        get { presentationState.selectedAuthor }
-        nonmutating set { presentationState.selectedAuthor = newValue }
-    }
-
-    private var selectedTag: String? {
-        get { presentationState.selectedTag }
-        nonmutating set { presentationState.selectedTag = newValue }
-    }
-
-    private var selectedReadingStatus: PocketMangaReadingStatus? {
-        get { presentationState.selectedReadingStatus }
-        nonmutating set { presentationState.selectedReadingStatus = newValue }
-    }
-
-    private var selectedFolder: UUID? {
-        get { presentationState.selectedFolder }
-        nonmutating set { presentationState.selectedFolder = newValue }
     }
 
     private var order: CatalogOrder {
@@ -226,9 +215,10 @@ struct PocketCatalogLibrary: View {
             }
         }
         .onChange(of: favoriteFolders.map(\.id), initial: true) { _, ids in
-            if let selectedFolder, !ids.contains(selectedFolder) { self.selectedFolder = nil }
+            if let folder = presentationState.filters.folder, !ids.contains(folder) { presentationState.filters.folder = nil }
+            if let folder = draftFilters.folder, !ids.contains(folder) { draftFilters.folder = nil }
         }
-        .sheet(item: $openSheet) { sheet in
+        .sheet(item: $openSheet, onDismiss: discardFilterDraft) { sheet in
             sheetContent(sheet)
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(PocketRadius.sheet)
@@ -380,6 +370,8 @@ struct PocketCatalogLibrary: View {
         Button {
             searchFocused = false
             if sheet == .filters {
+                draftFilters = presentationState.filters
+                filterPath = []
                 filterDetent = preferredFilterDetent
             }
             openSheet = sheet
@@ -424,21 +416,22 @@ struct PocketCatalogLibrary: View {
     }
 
     private var activeFilters: [ActiveFilter] {
+        let selection = presentationState.filters
         var filters: [ActiveFilter] = []
-        if let selectedLibrary {
-            filters.append(.init(id: "library", name: Text(verbatim: selectedLibrary)) { self.selectedLibrary = nil })
+        if let library = selection.library {
+            filters.append(.init(id: "library", name: Text(verbatim: library)) { presentationState.filters.library = nil })
         }
-        if let selectedAuthor {
-            filters.append(.init(id: "author", name: Text(verbatim: selectedAuthor)) { self.selectedAuthor = nil })
+        if let author = selection.author {
+            filters.append(.init(id: "author", name: Text(verbatim: author)) { presentationState.filters.author = nil })
         }
-        if let selectedTag {
-            filters.append(.init(id: "tag", name: Text(verbatim: selectedTag)) { self.selectedTag = nil })
+        if let tag = selection.tag {
+            filters.append(.init(id: "tag", name: Text(verbatim: tag)) { presentationState.filters.tag = nil })
         }
-        if let selectedReadingStatus {
-            filters.append(.init(id: "status", name: Text(selectedReadingStatus.label)) { self.selectedReadingStatus = nil })
+        if let status = selection.readingStatus {
+            filters.append(.init(id: "status", name: Text(status.label)) { presentationState.filters.readingStatus = nil })
         }
-        if let folder = favoriteFolders.first(where: { $0.id == selectedFolder }) {
-            filters.append(.init(id: "folder", name: Text(verbatim: folder.name)) { selectedFolder = nil })
+        if let folder = favoriteFolders.first(where: { $0.id == selection.folder }) {
+            filters.append(.init(id: "folder", name: Text(verbatim: folder.name)) { presentationState.filters.folder = nil })
         }
         return filters
     }
@@ -526,9 +519,9 @@ struct PocketCatalogLibrary: View {
     }
 
     private var filterSheet: some View {
-        NavigationStack {
+        NavigationStack(path: $filterPath) {
             VStack(spacing: 0) {
-                sheetHeader("筛选漫画", subtitle: "已选 \(activeFilterCount) 项")
+                sheetHeader("筛选漫画", subtitle: "已选 \(draftFilters.count) 项")
                 PocketCatalogRule()
                 ScrollView {
                     VStack(alignment: .leading, spacing: PocketSpacing.md) {
@@ -538,7 +531,7 @@ struct PocketCatalogLibrary: View {
                             }
                             filterOptions(
                                 [CatalogFilterChoice(value: nil, name: Text("全部漫画库"))] + libraryChoices,
-                                selection: $presentationState.selectedLibrary
+                                selection: $draftFilters.library
                             )
                         }
 
@@ -548,7 +541,7 @@ struct PocketCatalogLibrary: View {
                                     + PocketMangaReadingStatus.allCases.map {
                                         CatalogFilterChoice(value: Optional($0), name: Text($0.label))
                                     },
-                                selection: $presentationState.selectedReadingStatus
+                                selection: $draftFilters.readingStatus
                             )
                         }
 
@@ -563,66 +556,52 @@ struct PocketCatalogLibrary: View {
             .frame(maxWidth: .infinity)
             .background(PocketTheme.paper)
             .toolbar(.hidden, for: .navigationBar)
+            .navigationDestination(for: FilterDestination.self) { destination in
+                filterOptionPage(destination)
+                    .onAppear { filterDetent = .large }
+            }
         }
     }
 
     @ViewBuilder
     private var secondaryFilters: some View {
-        let authorOptions = authors
-        let tagOptions = tags
-        if !authorOptions.isEmpty || !tagOptions.isEmpty || !favoriteFolders.isEmpty {
+        let hasAuthors = !authors.isEmpty
+        let hasTags = !tags.isEmpty
+        if hasAuthors || hasTags || !favoriteFolders.isEmpty {
             VStack(spacing: 0) {
-                if !authorOptions.isEmpty {
+                if hasAuthors {
                     filterDestination(
                         "作者",
-                        current: selectedAuthor.map { Text(verbatim: $0) } ?? Text("所有作者"),
-                        hasSelection: selectedAuthor != nil,
-                        identifier: "library-filter-author"
-                    ) {
-                        CatalogFilterOptionsPage(
-                            title: "作者", allLabel: "所有作者", selection: $presentationState.selectedAuthor,
-                            options: authorOptions.map {
-                                CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
-                            }
-                        )
-                    }
+                        current: draftFilters.author.map { Text(verbatim: $0) } ?? Text("所有作者"),
+                        hasSelection: draftFilters.author != nil,
+                        identifier: "library-filter-author",
+                        destination: .author
+                    )
                 }
 
-                if !tagOptions.isEmpty {
-                    if !authorOptions.isEmpty { PocketCatalogRule().padding(.horizontal, PocketSpacing.sm) }
+                if hasTags {
+                    if hasAuthors { PocketCatalogRule().padding(.horizontal, PocketSpacing.sm) }
                     filterDestination(
                         "标签",
-                        current: selectedTag.map { Text(verbatim: $0) } ?? Text("全部标签"),
-                        hasSelection: selectedTag != nil,
-                        identifier: "library-filter-tag"
-                    ) {
-                        CatalogFilterOptionsPage(
-                            title: "标签", allLabel: "全部标签", selection: $presentationState.selectedTag,
-                            options: tagOptions.map {
-                                CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0)
-                            }
-                        )
-                    }
+                        current: draftFilters.tag.map { Text(verbatim: $0) } ?? Text("全部标签"),
+                        hasSelection: draftFilters.tag != nil,
+                        identifier: "library-filter-tag",
+                        destination: .tag
+                    )
                 }
 
                 if !favoriteFolders.isEmpty {
-                    if !authorOptions.isEmpty || !tagOptions.isEmpty {
+                    if hasAuthors || hasTags {
                         PocketCatalogRule().padding(.horizontal, PocketSpacing.sm)
                     }
                     filterDestination(
                         "收藏夹",
-                        current: favoriteFolders.first { $0.id == selectedFolder }
+                        current: favoriteFolders.first { $0.id == draftFilters.folder }
                             .map { Text(verbatim: $0.name) } ?? Text("不限收藏夹"),
-                        hasSelection: selectedFolder != nil,
-                        identifier: "library-filter-folder"
-                    ) {
-                        CatalogFilterOptionsPage(
-                            title: "收藏夹", allLabel: "不限收藏夹", selection: $presentationState.selectedFolder,
-                            options: favoriteFolders.map {
-                                CatalogFilterChoice(value: $0.id, name: Text(verbatim: $0.name), searchName: $0.name)
-                            }
-                        )
-                    }
+                        hasSelection: draftFilters.folder != nil,
+                        identifier: "library-filter-folder",
+                        destination: .folder
+                    )
                 }
             }
             .background(PocketTheme.subtle.opacity(0.56), in: .rect(cornerRadius: PocketRadius.control))
@@ -634,6 +613,41 @@ struct PocketCatalogLibrary: View {
         }
     }
 
+    @ViewBuilder
+    private func filterOptionPage(_ destination: FilterDestination) -> some View {
+        switch destination {
+        case .author:
+            CatalogFilterOptionsPage(
+                title: "作者", allLabel: "所有作者", selection: $draftFilters.author,
+                options: authors.map { CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0) },
+                onSelect: returnToFilters
+            )
+        case .tag:
+            CatalogFilterOptionsPage(
+                title: "标签", allLabel: "全部标签", selection: $draftFilters.tag,
+                options: tags.map { CatalogFilterChoice(value: $0, name: Text(verbatim: $0), searchName: $0) },
+                onSelect: returnToFilters
+            )
+        case .folder:
+            CatalogFilterOptionsPage(
+                title: "收藏夹", allLabel: "不限收藏夹", selection: $draftFilters.folder,
+                options: favoriteFolders.map {
+                    CatalogFilterChoice(value: $0.id, name: Text(verbatim: $0.name), searchName: $0.name)
+                },
+                onSelect: returnToFilters
+            )
+        }
+    }
+
+    private func returnToFilters() {
+        filterPath.removeAll()
+    }
+
+    private func discardFilterDraft() {
+        returnToFilters()
+        draftFilters = .init()
+    }
+
     private var filterFooter: some View {
         VStack(spacing: 0) {
             PocketCatalogRule()
@@ -642,19 +656,22 @@ struct PocketCatalogLibrary: View {
                 : AnyLayout(HStackLayout(spacing: PocketSpacing.sm))
             actionLayout {
                 Button("重置") {
-                    clearSelection()
+                    draftFilters = .init()
                     PocketFeedback.selection()
                 }
                 .font(.body.weight(.semibold))
-                .foregroundStyle(activeFilterCount > 0 ? PocketTheme.accent : PocketTheme.quietInk)
+                .foregroundStyle(draftFilters.count > 0 ? PocketTheme.accent : PocketTheme.quietInk)
                 .frame(minWidth: 64, minHeight: 44)
                 .buttonStyle(PocketPressStyle())
-                .disabled(activeFilterCount == 0)
+                .disabled(draftFilters.count == 0)
                 .accessibilityIdentifier("library-filter-reset")
 
-                Button("显示结果") { openSheet = nil }
-                    .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
-                    .accessibilityIdentifier("library-filter-apply")
+                Button("显示结果") {
+                    presentationState.filters = draftFilters
+                    openSheet = nil
+                }
+                .buttonStyle(PocketPrimaryButtonStyle(fillsWidth: true))
+                .accessibilityIdentifier("library-filter-apply")
             }
             .padding(.horizontal, PocketSpacing.page)
             .padding(.vertical, PocketSpacing.xs)
@@ -741,17 +758,14 @@ struct PocketCatalogLibrary: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func filterDestination<Content: View>(
+    private func filterDestination(
         _ label: LocalizedStringKey,
         current: Text,
         hasSelection: Bool,
         identifier: String,
-        @ViewBuilder destination: () -> Content
+        destination: FilterDestination
     ) -> some View {
-        NavigationLink {
-            destination()
-                .onAppear { filterDetent = .large }
-        } label: {
+        NavigationLink(value: destination) {
             HStack(spacing: PocketSpacing.xs) {
                 let titleLayout = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: PocketSpacing.xxs))
@@ -841,19 +855,17 @@ struct PocketCatalogLibrary: View {
         Set(manga.flatMap { $0.tags ?? [] }).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    private var activeFilterCount: Int {
-        let applied = [selectedLibrary != nil, selectedAuthor != nil, selectedTag != nil, selectedReadingStatus != nil, selectedFolder != nil]
-        return applied.filter { $0 }.count
-    }
+    private var activeFilterCount: Int { presentationState.filters.count }
 
     private var matchingManga: [PocketManga] {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let favoriteIDs = favoriteFolders.first { $0.id == selectedFolder }?.seriesIDs
+        let selection = presentationState.filters
+        let favoriteIDs = favoriteFolders.first { $0.id == selection.folder }?.seriesIDs
         let matches = manga.filter { item in
-            guard selectedLibrary == nil || item.libraryName == selectedLibrary,
-                  selectedAuthor.map({ item.authorsForBrowsing.contains($0) }) != false,
-                  selectedTag.map({ item.tags?.contains($0) == true }) != false,
-                  selectedReadingStatus == nil || item.currentReadingStatus == selectedReadingStatus,
+            guard selection.library == nil || item.libraryName == selection.library,
+                  selection.author.map({ item.authorsForBrowsing.contains($0) }) != false,
+                  selection.tag.map({ item.tags?.contains($0) == true }) != false,
+                  selection.readingStatus == nil || item.currentReadingStatus == selection.readingStatus,
                   favoriteIDs?.contains(item.id) != false else { return false }
 
             return trimmedQuery.isEmpty || item.title.localizedStandardContains(trimmedQuery)
@@ -882,15 +894,7 @@ struct PocketCatalogLibrary: View {
 
     private func clearFilters() {
         query = ""
-        clearSelection()
-    }
-
-    private func clearSelection() {
-        selectedLibrary = nil
-        selectedAuthor = nil
-        selectedTag = nil
-        selectedReadingStatus = nil
-        selectedFolder = nil
+        presentationState.filters = .init()
     }
 }
 
@@ -951,8 +955,8 @@ private struct CatalogFilterOptionsPage<Value: Hashable>: View {
     let allLabel: LocalizedStringKey
     @Binding var selection: Value?
     let options: [CatalogFilterChoice<Value>]
+    let onSelect: () -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
     var body: some View {
@@ -1019,7 +1023,7 @@ private struct CatalogFilterOptionsPage<Value: Hashable>: View {
                 selection = value
                 PocketFeedback.selection()
             }
-            dismiss()
+            onSelect()
         } label: {
             CatalogOptionRow(name: name, isSelected: selection == value)
         }

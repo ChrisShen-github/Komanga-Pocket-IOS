@@ -360,8 +360,7 @@ private struct PocketVerticalPage: View {
     let onTap: () -> Void
 
     @State private var image: UIImage?
-    @State private var aspectRatio: CGFloat = 0.69
-    @State private var sourceWidth: CGFloat?
+    @State private var sourceSize: CGSize?
     @State private var failure: PocketPageFailure?
     @State private var retry = 0
 
@@ -372,8 +371,9 @@ private struct PocketVerticalPage: View {
 
     var body: some View {
         let displayed = shouldLoad ? image ?? cachedImage(number) : nil
-        let displayedAspectRatio = displayed.map { max(0.04, $0.size.width / max(1, $0.size.height)) } ?? aspectRatio
-        let imageWidth = fittedWidth(for: displayedAspectRatio, sourceWidth: displayed?.size.width ?? sourceWidth) * zoom
+        let size = displayed?.size ?? sourceSize
+        let aspect = pageAspect(for: size)
+        let imageWidth = fittedWidth(for: aspect, sourceWidth: size?.width) * zoom
         let panLimit = max(0, (imageWidth - viewportWidth) / 2)
         let horizontalOffset = min(max(pan, -panLimit), panLimit)
         ZStack {
@@ -392,7 +392,7 @@ private struct PocketVerticalPage: View {
                 PocketReaderPageLoading(number: number, ink: ink)
             }
         }
-        .frame(width: viewportWidth, height: max(120, imageWidth / displayedAspectRatio))
+        .frame(width: viewportWidth, height: max(120, imageWidth / aspect))
         .clipped()
         .contentShape(Rectangle())
         .onTapGesture(coordinateSpace: .local) { point in
@@ -416,13 +416,17 @@ private struct PocketVerticalPage: View {
             do {
                 let loaded = try await loadImage(number)
                 try Task.checkCancellation()
-                if loaded.size.height > 0 { aspectRatio = max(0.04, loaded.size.width / loaded.size.height) }
-                sourceWidth = loaded.size.width
+                sourceSize = loaded.size
                 image = loaded
             } catch {
                 if !Task.isCancelled { failure = PocketPageFailure(error: error) }
             }
         }
+    }
+
+    private func pageAspect(for size: CGSize?) -> CGFloat {
+        guard let size, size.width > 0, size.height > 0 else { return 0.69 }
+        return size.width / size.height
     }
 
     private func fittedWidth(for aspect: CGFloat, sourceWidth: CGFloat?) -> CGFloat {
@@ -457,6 +461,7 @@ struct PocketHorizontalReader: UIViewRepresentable {
     let edgeTapWidth: PocketReaderTapWidth
     let onTap: (PocketPageTapRegion) -> Void
     let onSelect: (Int, [UIImage]) -> Void
+    let onPagingActivityChanged: (Bool) -> Void
 
     func makeUIView(context: Context) -> PocketPagingScrollView {
         PocketPagingScrollView(frame: .zero)
@@ -465,6 +470,7 @@ struct PocketHorizontalReader: UIViewRepresentable {
     func updateUIView(_ scrollView: PocketPagingScrollView, context: Context) {
         scrollView.onTap = onTap
         scrollView.onSelect = onSelect
+        scrollView.onPagingActivityChanged = onPagingActivityChanged
         scrollView.edgeTapWidth = edgeTapWidth
         scrollView.allowsZoom = allowsZoom
         scrollView.update(
@@ -476,6 +482,7 @@ struct PocketHorizontalReader: UIViewRepresentable {
 final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
     var onTap: ((PocketPageTapRegion) -> Void)?
     var onSelect: ((Int, [UIImage]) -> Void)?
+    var onPagingActivityChanged: ((Bool) -> Void)?
     var edgeTapWidth = PocketReaderTapWidth.narrow
     var allowsZoom = true {
         didSet {
@@ -564,12 +571,19 @@ final class PocketPagingScrollView: UIScrollView, UIScrollViewDelegate {
         if windowCenter.map({ abs(index - $0) >= 2 }) ?? true { layoutTiles(around: index) }
     }
 
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        onPagingActivityChanged?(true)
+    }
+
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate { reportSelection() }
+        guard !decelerate else { return }
+        reportSelection()
+        onPagingActivityChanged?(false)
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         reportSelection()
+        onPagingActivityChanged?(false)
     }
 
     private var nearestIndex: Int {
@@ -720,19 +734,25 @@ private final class PocketZoomingScrollView: UIScrollView, UIScrollViewDelegate 
     }
 
     private func fittedLayout(viewport: CGSize) -> (widths: [CGFloat], size: CGSize)? {
-        guard let height = images.map(\.size.height).max(), height > 0 else { return nil }
+        let pages = images.map(\.size)
+        guard let height = pages.map(\.height).max(),
+              pages.allSatisfy({ $0.width > 0 && $0.height > 0 }) else { return nil }
         let widths = fit == .original
-            ? images.map(\.size.width)
-            : images.map { $0.size.width / max(1, $0.size.height) * height }
+            ? pages.map(\.width)
+            : pages.map { $0.width / $0.height * height }
         let width = widths.reduce(0, +)
-        guard width > 0 else { return nil }
+
+        let widthScale = viewport.width / width
+        let heightScale = viewport.height / height
+        let containedScale = min(widthScale, heightScale)
+        // Keep both sides of a spread or a wide scan visible before the reader zooms in.
+        let keepsFullWidthAndHeight = pages.count > 1 || width >= height
 
         let scale: CGFloat
         switch fit {
-        case .automatic: scale = min(viewport.width / width, viewport.height / height)
-        case .width: scale = viewport.width / width
-        case .height: scale = viewport.height / height
-        case .original: scale = min(1, viewport.width / width, viewport.height / height)
+        case .automatic, .height: scale = containedScale
+        case .width: scale = keepsFullWidthAndHeight ? containedScale : widthScale
+        case .original: scale = min(1, containedScale)
         }
         return (widths.map { $0 * scale }, CGSize(width: width * scale, height: height * scale))
     }
