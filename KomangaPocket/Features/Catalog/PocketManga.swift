@@ -59,11 +59,17 @@ struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
     var serverProgress: PocketServerProgress? = nil
     var hasServerProgressSnapshot = false
     var isEPUB = false
+    var epubDivinaCompatible: Bool? = nil
+    var epubProgression: Double? = nil
     var fileLastModified: String? = nil
     var fileSizeBytes: Int64? = nil
     var fileHash: String? = nil
 
-    var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
+    var hasReadingPosition: Bool { !isRead && ((currentPage ?? 0) > 0 || (epubProgression ?? 0) > 0) }
+
+    var usesEPUBReader: Bool { isEPUB && epubDivinaCompatible != true }
+    var usesImagePages: Bool { !usesEPUBReader && pageCount > 0 }
+    var isReadable: Bool { usesEPUBReader || usesImagePages }
 
     var downloadRevision: PocketDownloadRevision? {
         let hash = fileHash?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -79,7 +85,8 @@ struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
         PocketChapter(
             id: id, title: title, pageCount: pageCount, currentPage: page, isRead: isRead ?? self.isRead,
             serverProgress: serverProgress, hasServerProgressSnapshot: hasServerProgressSnapshot,
-            isEPUB: isEPUB, fileLastModified: fileLastModified, fileSizeBytes: fileSizeBytes, fileHash: fileHash
+            isEPUB: isEPUB, epubDivinaCompatible: epubDivinaCompatible, epubProgression: epubProgression,
+            fileLastModified: fileLastModified, fileSizeBytes: fileSizeBytes, fileHash: fileHash
         )
     }
 }

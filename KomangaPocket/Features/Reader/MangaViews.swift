@@ -54,10 +54,10 @@ struct PocketMangaDetail: View {
     private var nextChapter: PocketChapter? {
         if let featured = manga.featured,
            let current = chapters.first(where: { $0.id == featured.id }) ?? (chapters.isEmpty ? featured : nil),
-           !current.isEPUB {
+           current.isReadable {
             return current
         }
-        return chapters.first { !$0.isEPUB && !$0.isRead } ?? chapters.first { !$0.isEPUB }
+        return chapters.first { $0.isReadable && !$0.isRead } ?? chapters.first { $0.isReadable }
     }
 
     private var favoriteFeedbackValue: Int {
@@ -233,11 +233,11 @@ struct PocketMangaDetail: View {
     }
 
     private func readButton(_ chapter: PocketChapter) -> some View {
-        let isContinuing = !chapter.isRead && (chapter.currentPage ?? 0) > 0
+        let isContinuing = chapter.hasReadingPosition
 
         return Button {
             onRead(chapter)
-            if chapter.pageCount > 0 { PocketFeedback.impact() }
+            PocketFeedback.impact()
         } label: {
             Label(isContinuing ? "继续阅读" : "开始阅读", systemImage: "book")
         }
@@ -337,7 +337,7 @@ struct PocketMangaDetail: View {
                 chapterSummary(chapter, isCurrent: isCurrent)
             }
             .buttonStyle(PocketPressStyle())
-            .disabled(chapter.isEPUB)
+            .disabled(!chapter.isReadable)
             .accessibilityIdentifier("manga-detail-chapter-\(chapter.id)")
 
             if let title = downloadActionTitle?(chapter), let onDownloadAction {
@@ -375,7 +375,7 @@ struct PocketMangaDetail: View {
                     .foregroundStyle(PocketTheme.ink)
 
                 layout {
-                    if chapter.pageCount > 0 && !chapter.isEPUB {
+                    if chapter.usesImagePages {
                         Text("\(chapter.pageCount) 页")
                             .font(PocketTypography.progress)
                             .foregroundStyle(PocketTheme.secondaryInk)
@@ -394,7 +394,7 @@ struct PocketMangaDetail: View {
 
             Spacer(minLength: 0)
 
-            if !chapter.isEPUB && !typeSize.isAccessibilitySize {
+            if chapter.isReadable && !typeSize.isAccessibilitySize {
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(PocketTheme.quietInk)
@@ -408,17 +408,17 @@ struct PocketMangaDetail: View {
     }
 
     private func chapterMarker(_ chapter: PocketChapter) -> String {
-        if chapter.isEPUB { return "doc" }
         if chapter.isRead { return "checkmark.circle.fill" }
-        return chapter.hasReadingPosition ? "bookmark.fill" : "circle"
+        if chapter.hasReadingPosition { return "bookmark.fill" }
+        return chapter.usesEPUBReader ? "book.closed" : "circle"
     }
 
     private func chapterStatus(_ chapter: PocketChapter) -> LocalizedStringKey {
-        if chapter.isEPUB {
-            return "暂不支持 EPUB 阅读"
-        }
         if chapter.isRead {
             return "已读"
+        }
+        if chapter.usesEPUBReader {
+            return chapter.hasReadingPosition ? "EPUB · 阅读中" : "EPUB · 未读"
         }
         if let page = chapter.currentPage, page > 0 {
             return "已读至第 \(page) 页"

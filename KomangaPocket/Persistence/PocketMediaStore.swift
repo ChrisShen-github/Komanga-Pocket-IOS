@@ -261,7 +261,7 @@ actor PocketMediaStore {
     func prepareDownload(_ manga: PocketManga, chapter: PocketChapter,
                          in scope: PocketProgressScope, enqueue: Bool = false) throws -> PocketOfflineDownload {
         try Task.checkCancellation()
-        guard !chapter.id.isEmpty, !chapter.isEPUB, (1...10_000).contains(chapter.pageCount) else {
+        guard !chapter.id.isEmpty, chapter.usesImagePages, (1...10_000).contains(chapter.pageCount) else {
             throw PocketMediaError.unsupportedChapter
         }
         guard let revision = chapter.downloadRevision else { throw PocketMediaError.revisionUnavailable }

@@ -6,6 +6,11 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		8C69CDBA2CB3000000000011 /* ReadiumShared in Frameworks */ = {isa = PBXBuildFile; productRef = 8C69CDBA2CB3000000000021 /* ReadiumShared */; };
+		8C69CDBA2CB3000000000013 /* ReadiumNavigator in Frameworks */ = {isa = PBXBuildFile; productRef = 8C69CDBA2CB3000000000023 /* ReadiumNavigator */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		8C69CDAA2CB3000000000003 /* KomangaPocket.app */ = {
 			isa = PBXFileReference;
@@ -39,6 +44,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				8C69CDBA2CB3000000000011 /* ReadiumShared in Frameworks */,
+				8C69CDBA2CB3000000000013 /* ReadiumNavigator in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -81,6 +88,10 @@
 				8C69CDAA2CB3000000000004 /* KomangaPocket */,
 			);
 			name = KomangaPocket;
+			packageProductDependencies = (
+				8C69CDBA2CB3000000000021 /* ReadiumShared */,
+				8C69CDBA2CB3000000000023 /* ReadiumNavigator */,
+			);
 			productName = KomangaPocket;
 			productReference = 8C69CDAA2CB3000000000003 /* KomangaPocket.app */;
 			productType = "com.apple.product-type.application";
@@ -108,6 +119,9 @@
 				Base,
 			);
 			mainGroup = 8C69CDAA2CB3000000000001;
+			packageReferences = (
+				8C69CDBA2CB3000000000020 /* XCRemoteSwiftPackageReference "swift-toolkit" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 8C69CDAA2CB3000000000002 /* Products */;
 			projectDirPath = "";
@@ -174,7 +188,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KomangaPocket-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Komanga Pocket";
@@ -187,7 +201,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.11;
+				MARKETING_VERSION = 0.1.12;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -202,7 +216,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 13;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "KomangaPocket-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Komanga Pocket";
@@ -215,7 +229,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.1.11;
+				MARKETING_VERSION = 0.1.12;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -245,6 +259,30 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		8C69CDBA2CB3000000000020 /* XCRemoteSwiftPackageReference "swift-toolkit" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/readium/swift-toolkit.git";
+			requirement = {
+				kind = exactVersion;
+				version = 3.11.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		8C69CDBA2CB3000000000021 /* ReadiumShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C69CDBA2CB3000000000020 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			productName = ReadiumShared;
+		};
+		8C69CDBA2CB3000000000023 /* ReadiumNavigator */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 8C69CDBA2CB3000000000020 /* XCRemoteSwiftPackageReference "swift-toolkit" */;
+			productName = ReadiumNavigator;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 8C69CDAA2CB3000000000009 /* Project object */;
 }

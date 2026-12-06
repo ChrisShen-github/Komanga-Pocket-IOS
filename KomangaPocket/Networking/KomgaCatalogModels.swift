@@ -109,6 +109,7 @@ struct KomgaBookRecord: Decodable, Sendable {
     struct Media: Decodable, Sendable {
         let pagesCount: Int
         let mediaType: String?
+        let epubDivinaCompatible: Bool?
 
         var isEPUB: Bool { mediaType == "application/epub+zip" }
     }
@@ -151,6 +152,7 @@ struct KomgaBookRecord: Decodable, Sendable {
             serverProgress: readProgress?.serverProgress,
             hasServerProgressSnapshot: true,
             isEPUB: media.isEPUB,
+            epubDivinaCompatible: media.epubDivinaCompatible,
             fileLastModified: fileLastModified,
             fileSizeBytes: sizeBytes,
             fileHash: fileHash

@@ -6,12 +6,22 @@ struct PocketCollectionTabs: View {
         case home, library, me
     }
 
+    private enum ReaderContent {
+        case pages(PocketPagePipeline?)
+        case epub(Result<KomgaEPUBAccess, Error>)
+    }
+
     private struct ReadingSelection: Identifiable {
         let manga: PocketManga
         let chapter: PocketChapter
-        let pipeline: PocketPagePipeline?
+        let content: ReaderContent
 
         var id: String { chapter.id }
+
+        var pipeline: PocketPagePipeline? {
+            guard case let .pages(pipeline) = content else { return nil }
+            return pipeline
+        }
     }
 
     private struct CoverWarmupRequest: Equatable {
@@ -121,11 +131,7 @@ struct PocketCollectionTabs: View {
                 id: local.mangaID, title: local.mangaTitle, author: "", summary: "", libraryName: "",
                 cover: .coverReference(local.mangaID), featured: nil
             )
-            let chapter = PocketChapter(
-                id: local.id, title: local.chapterTitle, pageCount: local.pageCount, currentPage: local.page,
-                isRead: local.baseline?.completed == true,
-                serverProgress: local.baseline, hasServerProgressSnapshot: local.baselineKnown
-            )
+            let chapter = historyChapter(local, isRead: local.baseline?.completed == true)
             combined.append(metadata.featuring(chapter))
         }
 
@@ -394,7 +400,35 @@ struct PocketCollectionTabs: View {
         await offlineDownloads
     }
 
+    @ViewBuilder
     private func reader(_ selection: ReadingSelection) -> some View {
+        switch selection.content {
+        case .pages:
+            mangaReader(selection)
+        case .epub(.success(let access)):
+            PocketEPUBReader(
+                manga: selection.manga, chapter: selection.chapter, access: access,
+                onProgressChange: { fraction in
+                    guard reading?.id == selection.id, connection.progressScope == access.scope else { return }
+                    progress.recordEPUBProgress(fraction, manga: selection.manga, chapter: selection.chapter, in: access.scope)
+                },
+                onClose: closeReader
+            )
+                .id(selection.id)
+        case .epub(.failure(let error)):
+            VStack(spacing: PocketSpacing.md) {
+                ContentUnavailableView("无法打开 EPUB", systemImage: "book.closed",
+                                       description: Text(error.localizedDescription))
+                Button("返回", action: closeReader)
+                    .buttonStyle(PocketPrimaryButtonStyle())
+            }
+            .padding(PocketSpacing.page)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(PocketTheme.canvas.ignoresSafeArea())
+        }
+    }
+
+    private func mangaReader(_ selection: ReadingSelection) -> some View {
         let chapter = selection.chapter
         let previous = adjacentChapter(to: chapter, offset: -1)
         let next = adjacentChapter(to: chapter, offset: 1)
@@ -471,9 +505,14 @@ struct PocketCollectionTabs: View {
     }
 
     private func openReader(_ manga: PocketManga, _ chapter: PocketChapter, chapters: [PocketChapter] = []) {
-        guard !chapter.isEPUB, chapter.pageCount > 0 else { return }
+        guard chapter.isReadable else { return }
         closeReader(resetSelection: false)
         readerChapters = chapters
+        if chapter.usesEPUBReader {
+            let access = Result { try connection.epubAccess(for: chapter.id) }
+            reading = ReadingSelection(manga: manga, chapter: chapter, content: .epub(access))
+            return
+        }
         let scope = isDemo ? nil : connection.progressScope
         let pipeline = scope.map { scope in
             PocketPagePipeline(scope: scope, pageCount: chapter.pageCount,
@@ -482,24 +521,25 @@ struct PocketCollectionTabs: View {
                 return try await connection.readerPage(chapter, number: number)
             }
         }
-        reading = ReadingSelection(manga: manga, chapter: isDemo ? chapter : progress.chapterForReading(chapter), pipeline: pipeline)
+        reading = ReadingSelection(manga: manga, chapter: isDemo ? chapter : progress.chapterForReading(chapter), content: .pages(pipeline))
     }
 
     private func closeReader() { closeReader(resetSelection: true) }
 
     private func closeReader(resetSelection: Bool) {
-        if let reading {
+        if let reading, case .pages = reading.content {
             reading.pipeline?.stop()
             if !isDemo { progress.flush(bookID: reading.chapter.id, connection: connection) }
         }
         if resetSelection {
+            if reading?.chapter.usesEPUBReader == true { Task { await fetchRecents() } }
             reading = nil
             readerChapters = []
         }
     }
 
     private func adjacentChapter(to chapter: PocketChapter, offset: Int) -> PocketChapter? {
-        let readable = readerChapters.filter { !$0.isEPUB && $0.pageCount > 0 }
+        let readable = readerChapters.filter(\.isReadable)
         guard let index = readable.firstIndex(where: { $0.id == chapter.id }), readable.indices.contains(index + offset) else {
             return nil
         }
@@ -523,10 +563,14 @@ struct PocketCollectionTabs: View {
             id: item.mangaID, title: item.mangaTitle, author: "", summary: "", libraryName: "",
             cover: .coverReference(item.mangaID), featured: nil
         )
-        let chapter = PocketChapter(id: item.id, title: item.chapterTitle, pageCount: item.pageCount,
-                                   currentPage: item.page, isRead: item.completed,
-                                   serverProgress: item.baseline, hasServerProgressSnapshot: item.baselineKnown)
-        openReader(manga, chapter)
+        openReader(manga, historyChapter(item, isRead: item.completed))
+    }
+
+    private func historyChapter(_ item: PocketReadingRecord, isRead: Bool) -> PocketChapter {
+        PocketChapter(id: item.id, title: item.chapterTitle, pageCount: item.pageCount,
+                      currentPage: item.epubProgression == nil ? item.page : nil, isRead: isRead,
+                      serverProgress: item.baseline, hasServerProgressSnapshot: item.baselineKnown,
+                      isEPUB: item.epubProgression != nil, epubProgression: item.epubProgression)
     }
 
     private func reload() async {
@@ -869,7 +913,7 @@ private struct PocketDetailRoute: View {
     private func downloadActionTitle(_ chapter: PocketChapter) -> String? {
         if connection.downloads.isDownloaded(chapter) { return "删除下载" }
         if connection.downloads.isDownloading(chapter.id) { return "暂停下载" }
-        guard !chapter.isEPUB, chapter.pageCount > 0, connection.profile?.account.canStreamPages == true else { return nil }
+        guard chapter.usesImagePages, connection.profile?.account.canStreamPages == true else { return nil }
         guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return "下载章节" }
         return switch connection.downloads.status(for: item, currentChapter: chapter) {
         case .outdated, .legacy: "下载当前版本"

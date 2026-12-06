@@ -57,9 +57,27 @@ final class PocketReadingModel {
     }
 
     func presenting(_ chapter: PocketChapter) -> PocketChapter {
-        guard let local = records[chapter.id], chapter.pageCount > 0, (1...chapter.pageCount).contains(local.page),
-              !prefersServer(chapter.serverProgress, over: local) else { return chapter }
+        guard let local = records[chapter.id], !prefersServer(chapter.serverProgress, over: local) else { return chapter }
+        if chapter.usesEPUBReader, let progression = local.epubProgression {
+            var presented = chapter.showing(page: chapter.currentPage, isRead: chapter.isRead || local.completed)
+            presented.epubProgression = progression
+            return presented
+        }
+        guard chapter.usesImagePages, (1...chapter.pageCount).contains(local.page) else { return chapter }
         return chapter.showing(page: local.page, isRead: chapter.isRead || local.completed)
+    }
+
+    func recordEPUBProgress(_ fraction: Double, manga: PocketManga, chapter: PocketChapter, in scope: PocketProgressScope) {
+        guard self.scope == scope, chapter.usesEPUBReader, fraction.isFinite, (0...1).contains(fraction) else { return }
+        let previous = records[chapter.id]
+        let completed = chapter.isRead || previous?.completed == true || fraction == 1
+        if previous?.epubProgression == fraction, previous?.completed == completed { return }
+        save(PocketReadingRecord(
+            id: chapter.id, mangaID: manga.id, mangaTitle: manga.title, chapterTitle: chapter.title,
+            page: 0, pageCount: chapter.pageCount, completed: completed, updated: .now,
+            baseline: nil, baselineKnown: false, needsSync: false, epubProgression: fraction
+        ))
+        store.markReadingDay(in: scope)
     }
 
     func record(
@@ -150,8 +168,9 @@ final class PocketReadingModel {
     func deferConflict() { conflict = nil }
 
     func prefersServer(_ remote: PocketServerProgress?, over local: PocketReadingRecord) -> Bool {
-        guard !local.needsSync, let remote, let candidate = Self.date(remote.readDate),
-              let saved = Self.date(local.baseline?.readDate) else { return false }
+        guard !local.needsSync, let remote, let candidate = Self.date(remote.readDate) else { return false }
+        if local.epubProgression != nil { return candidate > local.updated }
+        guard let saved = Self.date(local.baseline?.readDate) else { return false }
         return candidate > saved
     }
 
@@ -255,7 +274,7 @@ private extension PocketReadingRecord {
         PocketReadingRecord(
             id: id, mangaID: mangaID, mangaTitle: mangaTitle, chapterTitle: chapterTitle,
             page: page, pageCount: pageCount, completed: completed, updated: updated,
-            baseline: snapshot, baselineKnown: true, needsSync: needsSync
+            baseline: snapshot, baselineKnown: true, needsSync: needsSync, epubProgression: epubProgression
         )
     }
 }

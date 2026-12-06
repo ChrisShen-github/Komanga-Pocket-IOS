@@ -162,7 +162,10 @@ struct PocketCatalogHome: View {
     }
 
     private func continuationDetails(_ manga: PocketManga, chapter: PocketChapter) -> some View {
-        VStack(alignment: .leading, spacing: PocketSpacing.xs) {
+        let serverFraction = chapter.usesEPUBReader && chapter.pageCount > 0
+            ? chapter.currentPage.map { Double($0) / Double(chapter.pageCount) }
+            : nil
+        return VStack(alignment: .leading, spacing: PocketSpacing.xs) {
             Label("阅读中", systemImage: "bookmark.fill")
                 .font(PocketTypography.caption.weight(.semibold))
                 .foregroundStyle(PocketTheme.accent)
@@ -177,7 +180,18 @@ struct PocketCatalogHome: View {
                 .foregroundStyle(PocketTheme.secondaryInk)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
 
-            if let page = chapter.currentPage {
+            if let fraction = chapter.epubProgression ?? serverFraction {
+                VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
+                    ProgressView(value: fraction)
+                        .tint(PocketTheme.accent)
+                        .accessibilityHidden(true)
+                    Text("已读 \(fraction, format: .percent.precision(.fractionLength(0)))")
+                }
+                .font(PocketTypography.progress)
+                .foregroundStyle(PocketTheme.secondaryInk)
+                .frame(maxWidth: hasWideColumn ? 304 : .infinity, alignment: .leading)
+                .padding(.top, PocketSpacing.xxs)
+            } else if let page = chapter.currentPage {
                 VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
                     if chapter.pageCount >= page {
                         ProgressView(value: Double(page), total: Double(chapter.pageCount))

@@ -2,15 +2,22 @@ import SwiftUI
 import UIKit
 
 enum PocketTheme {
-    static var canvas: Color { adaptive(0xFAF7F0, 0x171517) }
+    static let canvasLightHex: UInt32 = 0xFAF7F0
+    static let inkLightHex: UInt32 = 0x25201E
+    static let inkDarkHex: UInt32 = 0xFAF1ED
+    static let accentLightHex: UInt32 = 0xA62954
+    static let accentDarkHex: UInt32 = 0xFFADC6
+    static let readerBackgroundHex: UInt32 = 0x1F1C1F
+
+    static var canvas: Color { adaptive(canvasLightHex, 0x171517) }
     static var paper: Color { adaptive(0xFFFCF7, 0x211D20) }
     static var subtle: Color { adaptive(0xF1EAE0, 0x2B2429) }
-    static var ink: Color { adaptive(0x25201E, 0xFAF1ED) }
+    static var ink: Color { adaptive(inkLightHex, inkDarkHex) }
     static var secondaryInk: Color { adaptive(0x625652, 0xCBBDBF) }
     static var quietInk: Color { adaptive(0x71645C, 0xAE9FA5) }
     static var separator: Color { adaptive(0xDDD2C7, 0x4B3D45) }
     static var controlLine: Color { adaptive(0x87776D, 0x9A858F) }
-    static var accent: Color { adaptive(0xA62954, 0xFFADC6) }
+    static var accent: Color { adaptive(accentLightHex, accentDarkHex) }
     static var onAccent: Color { adaptive(0xFFFFFF, 0x291520) }
     static var accentPressed: Color { adaptive(0x872043, 0xF197B5) }
     static var blush: Color { adaptive(0xF7E4E8, 0x402A34) }
@@ -19,8 +26,10 @@ enum PocketTheme {
     static var coverShadow: Color { adaptive(0x583C2F, 0x000000).opacity(0.14) }
     static var errorInk: Color { adaptive(0x9E2821, 0xFFB4A8) }
     static var errorSurface: Color { adaptive(0xF8DDD8, 0x422622) }
-    static var readerBackground: Color { adaptive(0x1F1C1F, 0x1F1C1F) }
-    static var readerInk: Color { adaptive(0xFAF1ED, 0xFAF1ED) }
+    static var readerBackground: Color { fixedColor(readerBackgroundHex) }
+    static var readerInk: Color { fixedColor(inkDarkHex) }
+
+    static func fixedColor(_ hex: UInt32) -> Color { adaptive(hex, hex) }
 
     private static func adaptive(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in

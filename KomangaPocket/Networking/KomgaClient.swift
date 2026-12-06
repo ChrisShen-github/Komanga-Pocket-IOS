@@ -169,9 +169,10 @@ struct KomgaClient: Sendable {
         var seen: Set<String> = []
         var items: [PocketManga] = []
         for book in result.content {
-            guard !book.deleted, !book.media.isEPUB, !book.seriesId.isEmpty,
+            let chapter = book.chapter
+            guard !book.deleted, chapter.isReadable, !book.seriesId.isEmpty,
                   let progress = book.readProgress, !progress.completed,
-                  progress.page > 0, progress.page <= book.media.pagesCount,
+                  chapter.usesEPUBReader || (progress.page > 0 && progress.page <= chapter.pageCount),
                   seen.insert(book.seriesId).inserted else { continue }
             items.append(book.continuingManga(libraryName: libraryNames[book.libraryId] ?? ""))
         }
@@ -207,6 +208,33 @@ struct KomgaClient: Sendable {
             "api/v1/books/\(bookID)/read-progress", at: baseURL, using: authentication,
             session: Self.apiSession, accept: "application/json", query: [], body: body, method: .patch, target: .progress
         )
+    }
+
+    func epubAccess(
+        for bookID: String,
+        scope: PocketProgressScope,
+        credentials: ServerCredentials,
+        checkActive: @escaping @Sendable () async throws -> Void
+    ) throws -> KomgaEPUBAccess {
+        guard Self.validIdentifier(bookID) else { throw KomgaConnectionError.contentUnavailable }
+        let base = try Self.serverURL(from: scope.server.absoluteString)
+        let authentication = try Self.authentication(for: credentials)
+        let bookURL = base.appending(path: "api/v1/books/\(bookID)", directoryHint: .isDirectory)
+        return KomgaEPUBAccess(scope: scope, bookURL: bookURL) { url, endpoint, range, body in
+            try await checkActive()
+            let (target, accept): (RequestTarget, String) = switch endpoint {
+            case .manifest: (.epubManifest, "application/webpub+json, application/json")
+            case .resource: (.epubResource, "*/*")
+            case .positions: (.epubPositions, "application/vnd.readium.position-list+json, application/json")
+            case .progression: (.epubProgression, "application/vnd.readium.progression+json, application/json")
+            }
+            let result = try await response(
+                at: url, using: authentication, session: Self.apiSession, accept: accept,
+                body: body, method: body == nil ? .get : .put, target: target, timeout: 15, range: range
+            )
+            try await checkActive()
+            return result
+        }
     }
 
     func chapters(of seriesID: String, at address: URL, credentials: ServerCredentials) async throws -> [PocketChapter] {
@@ -275,14 +303,26 @@ struct KomgaClient: Sendable {
         case page
         case downloadPage
         case progress
+        case epubManifest
+        case epubResource
+        case epubPositions
+        case epubProgression
 
         var isPage: Bool { self == .page || self == .downloadPage }
+
+        var isEPUB: Bool {
+            switch self {
+            case .epubManifest, .epubResource, .epubPositions, .epubProgression: true
+            default: false
+            }
+        }
     }
 
     private enum RequestMethod: String {
         case get = "GET"
         case post = "POST"
         case patch = "PATCH"
+        case put = "PUT"
     }
 
     private static func ephemeralSession() -> URLSession {
@@ -354,10 +394,28 @@ struct KomgaClient: Sendable {
         components.queryItems = query.isEmpty ? nil : query
         guard let url = components.url else { throw KomgaConnectionError.invalidAddress }
 
+        return try await response(at: url, using: authentication, session: session, accept: accept,
+                                  body: body, method: method, target: target, timeout: timeout)
+    }
+
+    private func response(
+        at url: URL,
+        using authentication: (field: String, value: String),
+        session: URLSession,
+        accept: String,
+        body: Data?,
+        method: RequestMethod,
+        target: RequestTarget,
+        timeout: TimeInterval,
+        range: String? = nil
+    ) async throws -> (Data, HTTPURLResponse) {
+        try Task.checkCancellation()
+
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method.rawValue
         request.setValue(accept, forHTTPHeaderField: "Accept")
         request.setValue(authentication.value, forHTTPHeaderField: authentication.field)
+        if let range { request.setValue(range, forHTTPHeaderField: "Range") }
         if target == .downloadChapter || target == .downloadPage {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control")
@@ -375,7 +433,11 @@ struct KomgaClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            if target.isEPUB {
+                (data, response) = try await Self.epubResponse(for: request, using: session)
+            } else {
+                (data, response) = try await session.data(for: request)
+            }
         } catch let error as URLError {
             #if DEBUG
             KomgaNetworkTrace.write(traceLabel, elapsedSince: started, result: "url-error=\(error.code.rawValue)")
@@ -401,6 +463,8 @@ struct KomgaClient: Sendable {
             }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as KomgaEPUBError {
+            throw error
         } catch {
             #if DEBUG
             KomgaNetworkTrace.write(traceLabel, elapsedSince: started, result: "transport-error")
@@ -416,7 +480,9 @@ struct KomgaClient: Sendable {
         #endif
 
         switch http.statusCode {
-        case 200 where method != .patch, 204 where method == .patch:
+        case 200 where method != .patch && method != .put,
+             204 where method == .patch || method == .put || target == .epubProgression,
+             206 where target == .epubResource:
             return (data, http)
         case 300..<400:
             throw KomgaConnectionError.redirected
@@ -426,13 +492,21 @@ struct KomgaClient: Sendable {
             switch target {
             case .identity: throw KomgaConnectionError.signInForbidden
             case .libraries: throw KomgaConnectionError.librariesForbidden
-            case .catalog, .recents, .chapters, .downloadChapter, .cover, .progress: throw KomgaConnectionError.contentForbidden
+            case .catalog, .recents, .chapters, .downloadChapter, .cover, .progress,
+                 .epubManifest, .epubResource, .epubPositions, .epubProgression:
+                throw KomgaConnectionError.contentForbidden
             case .page, .downloadPage: throw KomgaConnectionError.pageForbidden
             }
         case 400 where target.isPage, 404 where target.isPage:
             throw KomgaConnectionError.pageUnavailable
         case 400 where target == .progress && method == .patch:
             throw KomgaConnectionError.progressRejected
+        case 400 where target == .epubProgression && method == .put:
+            throw KomgaConnectionError.progressRejected
+        case 400 where target == .epubResource, 404 where target == .epubResource:
+            throw KomgaEPUBError.resourceUnavailable
+        case 409 where target == .epubProgression && method == .put:
+            throw KomgaEPUBError.progressConflict
         case 404 where target == .progress || target == .downloadChapter:
             throw KomgaConnectionError.contentUnavailable
         case 404, 405, 410:
@@ -442,6 +516,30 @@ struct KomgaClient: Sendable {
         default:
             throw KomgaConnectionError.unexpectedStatus(http.statusCode)
         }
+    }
+
+    private static func epubResponse(for request: URLRequest, using session: URLSession) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 || http.statusCode == 206 else {
+            return (Data(), response)
+        }
+
+        let limit = 64 * 1024 * 1024
+        guard response.expectedContentLength <= Int64(limit) else {
+            throw KomgaEPUBError.resourceUnavailable
+        }
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
+        for try await byte in bytes {
+            guard data.count < limit else {
+                throw KomgaEPUBError.resourceUnavailable
+            }
+            data.append(byte)
+        }
+        return (data, response)
     }
 
     private static func validIdentifier(_ value: String) -> Bool {

@@ -291,7 +291,7 @@ private struct PocketHistoryView: View {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text(item.mangaTitle).font(.headline).foregroundStyle(PocketTheme.ink)
                                 Text(item.chapterTitle).font(.subheadline).foregroundStyle(PocketTheme.secondaryInk)
-                                Text(item.completed ? "已读完" : "第 \(item.page) 页 / 共 \(item.pageCount) 页")
+                                Text(readingStatus(item))
                                     .font(.footnote).foregroundStyle(PocketTheme.accent)
                                 Text(Self.dateFormatter.string(from: item.updated))
                                     .font(.caption).foregroundStyle(PocketTheme.secondaryInk)
@@ -307,6 +307,14 @@ private struct PocketHistoryView: View {
         }
         .background(PocketTheme.canvas)
         .navigationTitle("阅读历史")
+    }
+
+    private func readingStatus(_ item: PocketReadingRecord) -> LocalizedStringKey {
+        if item.completed { return "已读完" }
+        if let fraction = item.epubProgression {
+            return "已读 \(fraction, format: .percent.precision(.fractionLength(0)))"
+        }
+        return "第 \(item.page) 页 / 共 \(item.pageCount) 页"
     }
 }
 

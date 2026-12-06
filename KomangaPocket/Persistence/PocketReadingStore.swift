@@ -30,6 +30,7 @@ struct PocketReadingRecord: Codable, Equatable, Sendable, Identifiable {
     let baseline: PocketServerProgress?
     let baselineKnown: Bool
     let needsSync: Bool
+    var epubProgression: Double? = nil
 
     func syncDecision(for remote: PocketServerProgress?) -> PocketReadingSyncDecision {
         guard needsSync, page > 0, page <= pageCount else { return .none }

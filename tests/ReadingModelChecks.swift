@@ -63,8 +63,40 @@ struct ReadingModelChecks {
         precondition(reopened.chapterForReading(reread).currentPage == 3)
         await checkCadence(defaults: defaults, original: original)
         await checkFlushDuringWrite(defaults: defaults, original: original)
+        await checkEPUBHistory(defaults: defaults, original: original)
         print("Reading model passed offline reopen, sync, remote conflict, explicit completion, and local rereading checks.")
         print("Reading cadence checks passed for continuous page changes, local persistence, quiet sync, and immediate exit flush.")
+    }
+
+    @MainActor
+    private static func checkEPUBHistory(defaults: UserDefaults, original: PocketServerProgress) async {
+        let (scope, transport, chapter, manga) = makeFixture(account: "epub-history", remote: original)
+        let store = PocketReadingStore(defaults: defaults)
+        let model = PocketReadingModel(store: store)
+        model.activate(scope)
+        var textEPUB = chapter
+        textEPUB.isEPUB = true
+        textEPUB.epubDivinaCompatible = false
+        precondition(textEPUB.isReadable && textEPUB.usesEPUBReader && !textEPUB.usesImagePages)
+
+        var imageEPUB = textEPUB
+        imageEPUB.epubDivinaCompatible = true
+        let updatedImage = imageEPUB.showing(page: 2)
+        precondition(updatedImage.usesImagePages && !updatedImage.usesEPUBReader)
+
+        model.recordEPUBProgress(0.42, manga: manga, chapter: textEPUB, in: scope)
+        model.recordEPUBProgress(.nan, manga: manga, chapter: textEPUB, in: scope)
+        model.flush(bookID: textEPUB.id, connection: transport)
+        await model.retryPending(connection: transport)
+        precondition(transport.readTimes.isEmpty && transport.writes == 0)
+        precondition(model.presenting(textEPUB).epubProgression == 0.42)
+
+        let reopened = PocketReadingModel(store: store)
+        reopened.activate(scope)
+        precondition(reopened.records[chapter.id]?.epubProgression == 0.42)
+        let other = PocketProgressScope(server: scope.server, accountID: "other-reader")
+        reopened.activate(other)
+        precondition(reopened.records[chapter.id] == nil)
     }
 
     @MainActor

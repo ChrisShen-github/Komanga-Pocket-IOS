@@ -343,6 +343,16 @@ final class ConnectionModel {
         try await client.writeProgress(bookID: bookID, page: page, completed: completed, at: scope.server, credentials: credentials)
     }
 
+    func epubAccess(for bookID: String) throws -> KomgaEPUBAccess {
+        let (scope, credentials, _) = try authorizedCatalog()
+        let serverID = activeServerID
+        return try client.epubAccess(for: bookID, scope: scope, credentials: credentials) { @MainActor [weak self] in
+            try Task.checkCancellation()
+            guard let self, self.activeServerID == serverID, self.progressScope == scope,
+                  self.credentials == credentials else { throw CancellationError() }
+        }
+    }
+
     private func authorizedCatalog() throws -> (PocketProgressScope, ServerCredentials, [KomgaLibrary]) {
         guard let scope = progressScope, let credentials, let libraries else { throw CatalogAccessError.notConnected }
         return (scope, credentials, libraries)

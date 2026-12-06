@@ -181,7 +181,7 @@ final class PocketDownloadModel {
         let bookID = chapter.id
         guard let scope, !removing.contains(bookID), pending[bookID] == nil,
               !isDownloaded(chapter), !isDownloading(bookID) else { return }
-        guard !chapter.isEPUB, (1...10_000).contains(chapter.pageCount) else {
+        guard chapter.usesImagePages, (1...10_000).contains(chapter.pageCount) else {
             actionError = PocketMediaError.unsupportedChapter.localizedDescription
             return
         }
