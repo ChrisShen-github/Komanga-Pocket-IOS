@@ -53,13 +53,20 @@ struct KomangaPocketApp: App {
                 guard !Task.isCancelled else { return }
                 await connection.downloads.updateAvailability(
                     scope: availability.scope,
-                    canTransfer: availability.canTransfer
-                ) { [weak connection] chapter, number in
-                    guard let connection, connection.progressScope == availability.scope else {
-                        throw CancellationError()
+                    canTransfer: availability.canTransfer,
+                    loadChapter: { [weak connection] chapter in
+                        guard let connection, connection.progressScope == availability.scope else {
+                            throw CancellationError()
+                        }
+                        return try await connection.offlineDownloadChapter(chapter)
+                    },
+                    loadPage: { [weak connection] chapter, number in
+                        guard let connection, connection.progressScope == availability.scope else {
+                            throw CancellationError()
+                        }
+                        return try await connection.downloadPage(chapter, number: number)
                     }
-                    return try await connection.downloadPage(chapter, number: number)
-                }
+                )
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { connection.downloads.resumeAfterForeground() }

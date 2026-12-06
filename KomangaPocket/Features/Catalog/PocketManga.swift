@@ -44,6 +44,12 @@ struct PocketServerCollection: Identifiable, Decodable, Hashable, Sendable {
     let name: String
 }
 
+struct PocketDownloadRevision: Codable, Hashable, Sendable {
+    let fileHash: String?
+    let fileLastModified: String?
+    let fileSizeBytes: Int64?
+}
+
 struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
     let id: String
     let title: String
@@ -54,14 +60,26 @@ struct PocketChapter: Identifiable, Codable, Hashable, Sendable {
     var hasServerProgressSnapshot = false
     var isEPUB = false
     var fileLastModified: String? = nil
+    var fileSizeBytes: Int64? = nil
+    var fileHash: String? = nil
 
     var hasReadingPosition: Bool { !isRead && (currentPage ?? 0) > 0 }
+
+    var downloadRevision: PocketDownloadRevision? {
+        let hash = fileHash?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let timestamp = fileLastModified?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonemptyHash = hash.flatMap { $0.isEmpty ? nil : $0 }
+        let nonemptyTimestamp = timestamp.flatMap { $0.isEmpty ? nil : $0 }
+        guard nonemptyHash != nil || nonemptyTimestamp != nil else { return nil }
+        return PocketDownloadRevision(fileHash: nonemptyHash, fileLastModified: nonemptyTimestamp,
+                                      fileSizeBytes: fileSizeBytes)
+    }
 
     func showing(page: Int?, isRead: Bool? = nil) -> PocketChapter {
         PocketChapter(
             id: id, title: title, pageCount: pageCount, currentPage: page, isRead: isRead ?? self.isRead,
             serverProgress: serverProgress, hasServerProgressSnapshot: hasServerProgressSnapshot,
-            isEPUB: isEPUB, fileLastModified: fileLastModified
+            isEPUB: isEPUB, fileLastModified: fileLastModified, fileSizeBytes: fileSizeBytes, fileHash: fileHash
         )
     }
 }

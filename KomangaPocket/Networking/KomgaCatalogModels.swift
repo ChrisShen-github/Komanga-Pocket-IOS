@@ -133,6 +133,8 @@ struct KomgaBookRecord: Decodable, Sendable {
     let media: Media
     let readProgress: Progress?
     let fileLastModified: String?
+    let fileHash: String?
+    let sizeBytes: Int64?
 
     var chapter: PocketChapter {
         let pageCount = max(0, media.pagesCount)
@@ -149,7 +151,9 @@ struct KomgaBookRecord: Decodable, Sendable {
             serverProgress: readProgress?.serverProgress,
             hasServerProgressSnapshot: true,
             isEPUB: media.isEPUB,
-            fileLastModified: fileLastModified
+            fileLastModified: fileLastModified,
+            fileSizeBytes: sizeBytes,
+            fileHash: fileHash
         )
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct PocketCollectionTabs: View {
     private enum Tab {
@@ -28,11 +29,17 @@ struct PocketCollectionTabs: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var libraryCoverTransition
     @AppStorage(PocketReadAhead.storageKey) private var readAheadPages = PocketReadAhead.standard.rawValue
     @State private var progress = PocketReadingModel()
     @State private var favorites = PocketFavoritesModel()
     @State private var bookmarks = PocketBookmarks()
+    @State private var libraryPresentation: PocketCatalogLibraryState
     @State private var tab: Tab
+    @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
+    @State private var requestedSidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var homePath = NavigationPath()
     @State private var libraryPath: [PocketManga]
     @State private var series: [PocketManga] = []
@@ -71,6 +78,7 @@ struct PocketCollectionTabs: View {
         self.onExitDemo = onExitDemo
         self.onAddServer = onAddServer
         self.onShowDemo = onShowDemo
+        _libraryPresentation = State(initialValue: PocketCatalogLibraryState(remembersLayout: demoScreen == nil))
         let initialTab: Tab = switch demoScreen {
         case .library, .detail: .library
         case .me: .me
@@ -201,35 +209,118 @@ struct PocketCollectionTabs: View {
     @ViewBuilder
     private var navigation: some View {
         if horizontalSizeClass == .regular {
-            NavigationSplitView {
+            NavigationSplitView(columnVisibility: $sidebarVisibility) {
                 List(selection: Binding<Tab?>(get: { tab }, set: { if let value = $0 { tab = value } })) {
                     Text(verbatim: "Komanga Pocket")
-                        .font(.system(.title2, design: .serif, weight: .semibold))
+                        .font(PocketTypography.sidebarTitle)
                         .foregroundStyle(PocketTheme.ink)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                        .minimumScaleFactor(dynamicTypeSize.isAccessibilitySize ? 1 : 0.72)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6)
                         .listRowSeparator(.hidden)
                         .selectionDisabled()
                         .accessibilityAddTraits(.isHeader)
                         .accessibilityIdentifier("ipad-sidebar-wordmark")
-                    Label("首页", systemImage: "house").tag(Tab.home)
-                    Label("漫画库", systemImage: "books.vertical").tag(Tab.library)
-                    Label("我的", systemImage: "person.crop.circle").tag(Tab.me)
+                    sidebarRow("首页", systemImage: "house", tab: .home)
+                    sidebarRow("漫画库", systemImage: "books.vertical", tab: .library)
+                    sidebarRow("我的", systemImage: "person.crop.circle", tab: .me)
+                }
+                .scrollContentBackground(.hidden)
+                .background(PocketTheme.paper)
+                .navigationSplitViewColumnWidth(min: 228, ideal: 252, max: 276)
+                .toolbar(removing: .sidebarToggle)
+                .toolbar(.hidden, for: .navigationBar)
+                // Keep this control visible even when the sidebar has no navigation bar.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    sidebarControl(expand: false)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, PocketSpacing.md)
+                        .background(PocketTheme.paper)
                 }
             } detail: {
-                switch tab {
-                case .home: homeTab
-                case .library: libraryTab
-                case .me: accountTab
+                Group {
+                    switch tab {
+                    case .home: homeTab
+                    case .library: libraryTab
+                    case .me: accountTab
+                    }
+                }
+                .toolbar(removing: .sidebarToggle)
+                // All tabs share the same fixed control when the sidebar is hidden.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if sidebarVisibility == .detailOnly {
+                        sidebarControl(expand: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, PocketSpacing.page)
+                            .background(PocketTheme.canvas)
+                    }
                 }
             }
             .navigationSplitViewStyle(.balanced)
-        } else {
-            TabView(selection: $tab) {
-                homeTab.tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
-                libraryTab.tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
-                accountTab.tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
+            .task(id: sidebarVisibility) {
+                // iPadOS can change the native column preference while rotating.
+                let requested = requestedSidebarVisibility
+                guard sidebarVisibility != requested else { return }
+                await Task.yield()
+                guard !Task.isCancelled, requestedSidebarVisibility == requested,
+                      sidebarVisibility != requested else { return }
+                sidebarVisibility = requested
             }
+        } else {
+            if #available(iOS 26.0, *) {
+                compactTabs
+                    .tabBarMinimizeBehavior(.never)
+            } else {
+                compactTabs
+            }
+        }
+    }
+
+    private func sidebarControl(expand: Bool) -> some View {
+        Button {
+            withAnimation(reduceMotion ? nil : PocketMotion.layout) {
+                let visibility: NavigationSplitViewVisibility = expand ? .all : .detailOnly
+                requestedSidebarVisibility = visibility
+                sidebarVisibility = visibility
+            }
+        } label: {
+            Image(systemName: "sidebar.leading")
+                .font(.system(size: 22, weight: .medium))
+                .foregroundStyle(PocketTheme.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PocketPressStyle(scale: 0.94))
+        .accessibilityLabel(expand ? Text("展开侧边栏") : Text("收起侧边栏"))
+        .accessibilityIdentifier(expand ? "ipad-sidebar-expand" : "ipad-sidebar-collapse")
+    }
+
+    private func sidebarRow(_ title: LocalizedStringKey, systemImage: String, tab item: Tab) -> some View {
+        Label(title, systemImage: systemImage)
+            .listItemTint(tab == item ? PocketTheme.accent : PocketTheme.ink)
+            .tag(item)
+    }
+
+    private var compactTabs: some View {
+        TabView(selection: $tab) {
+            compactTabBackground(homeTab)
+                .tabItem { Label("首页", systemImage: "house") }.tag(Tab.home)
+            compactTabBackground(libraryTab)
+                .tabItem { Label("漫画库", systemImage: "books.vertical") }.tag(Tab.library)
+            compactTabBackground(accountTab)
+                .tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(Tab.me)
+        }
+    }
+
+    @ViewBuilder
+    private func compactTabBackground<Content: View>(_ content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.toolbarBackgroundVisibility(.hidden, for: .tabBar)
+        } else {
+            content
+                .toolbarBackground(PocketTheme.paper, for: .tabBar)
+                .toolbarBackground(.visible, for: .tabBar)
         }
     }
 
@@ -256,10 +347,26 @@ struct PocketCollectionTabs: View {
         NavigationStack(path: $libraryPath) {
             PocketCatalogLibrary(
                 manga: libraryItems, isDemo: isDemo, isLoading: isLoading, errorMessage: errorMessage,
-                onRefresh: reload, onOpen: { libraryPath.append($0) }, favoriteFolders: favorites.folders,
+                onRefresh: reload, onOpen: openLibraryManga, presentationState: libraryPresentation,
+                favoriteFolders: favorites.folders,
+                coverTransitionNamespace: reduceMotion ? nil : libraryCoverTransition,
                 showsBrowsing: showsBrowsing, onAddServer: addServerAction
             )
-            .navigationDestination(for: PocketManga.self, destination: detail)
+            .navigationDestination(for: PocketManga.self, destination: libraryDetail)
+        }
+    }
+
+    private func openLibraryManga(_ manga: PocketManga) {
+        guard libraryPath.isEmpty else { return }
+        libraryPath.append(manga)
+    }
+
+    @ViewBuilder
+    private func libraryDetail(_ manga: PocketManga) -> some View {
+        if #available(iOS 18.0, *), !reduceMotion, demoScreen != .detail {
+            detail(manga).navigationTransition(.zoom(sourceID: manga.id, in: libraryCoverTransition))
+        } else {
+            detail(manga)
         }
     }
 
@@ -354,6 +461,13 @@ struct PocketCollectionTabs: View {
             openReader(manga, chapter, chapters: chapters)
         }
         .toolbar(.hidden, for: .tabBar)
+        .background {
+            if #available(iOS 26.0, *), horizontalSizeClass == .compact {
+                PocketDetailTabBarVisibility()
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func openReader(_ manga: PocketManga, _ chapter: PocketChapter, chapters: [PocketChapter] = []) {
@@ -589,6 +703,40 @@ struct PocketCollectionTabs: View {
     }
 }
 
+@available(iOS 26.0, *)
+private struct PocketDetailTabBarVisibility: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        if controller.viewIfLoaded?.window != nil { controller.hideTabBar() }
+    }
+
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.restoreTabBar()
+    }
+
+    final class Controller: UIViewController {
+        private weak var hiddenTabBar: UITabBarController?
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            hideTabBar()
+        }
+
+        // A scrolling iOS 26 detail can leave the tab bar visible despite the toolbar preference.
+        func hideTabBar() {
+            guard let tabBarController, !tabBarController.isTabBarHidden else { return }
+            hiddenTabBar = tabBarController
+            tabBarController.setTabBarHidden(true, animated: false)
+        }
+
+        func restoreTabBar() {
+            hiddenTabBar?.setTabBarHidden(false, animated: false)
+            hiddenTabBar = nil
+        }
+    }
+}
+
 private struct PocketDetailRoute: View {
     let manga: PocketManga
     let connection: ConnectionModel
@@ -601,17 +749,21 @@ private struct PocketDetailRoute: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var showsFavorites = false
+    @State private var favoriteAtPresentation = false
+    @State private var favoriteFeedbackRevision = 0
     @State private var removingDownload: PocketChapter?
 
     var body: some View {
         detailContent
             .task(id: connection.libraries != nil) { await loadChapters() }
             .refreshable { await loadChapters() }
-            .sheet(isPresented: $showsFavorites) { PocketFavoriteFoldersSheet(model: favorites, series: manga) }
+            .sheet(isPresented: $showsFavorites, onDismiss: favoriteSheetDidClose) {
+                PocketFavoriteFoldersSheet(model: favorites, series: manga)
+            }
             .confirmationDialog("删除这份下载？", isPresented: removalPresented, presenting: removingDownload) { chapter in
                 Button("删除下载", role: .destructive) { Task { await connection.downloads.remove(chapter.id) } }
             } message: { chapter in
-                Text(chapter.title)
+                Text("将删除「\(chapter.title)」在此设备上保存的所有下载版本。")
             }
     }
 
@@ -627,7 +779,10 @@ private struct PocketDetailRoute: View {
             actionTitle = nil
             download = nil
         } else {
-            toggleFavorite = { showsFavorites = true }
+            toggleFavorite = {
+                favoriteAtPresentation = isFavorite
+                showsFavorites = true
+            }
             status = { chapter in downloadStatus(chapter) }
             actionTitle = { chapter in downloadActionTitle(chapter) }
             download = { chapter in performDownloadAction(chapter) }
@@ -639,13 +794,22 @@ private struct PocketDetailRoute: View {
             isLoading: isLoading,
             errorMessage: errorMessage,
             tags: manga.tags ?? [],
-            isFavorite: favorites.folders.contains { $0.seriesIDs.contains(manga.id) },
+            isFavorite: isFavorite,
+            favoriteFeedbackRevision: favoriteFeedbackRevision,
             onToggleFavorite: toggleFavorite,
             downloadStatus: status,
             downloadActionTitle: actionTitle,
             onDownloadAction: download,
             onRead: { onRead($0, selectedChapters) }
         )
+    }
+
+    private var isFavorite: Bool {
+        favorites.folders.contains { $0.seriesIDs.contains(manga.id) }
+    }
+
+    private func favoriteSheetDidClose() {
+        if isFavorite != favoriteAtPresentation { favoriteFeedbackRevision += 1 }
     }
 
     private var removalPresented: Binding<Bool> {
@@ -687,31 +851,46 @@ private struct PocketDetailRoute: View {
 
     private func downloadStatus(_ chapter: PocketChapter) -> String? {
         guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return nil }
-        switch connection.downloads.status(for: item) {
+        let progress = "\(item.pagesSaved)/\(item.chapter.pageCount) 页"
+        switch connection.downloads.status(for: item, currentChapter: chapter) {
         case .downloaded: return "已下载"
-        case .downloading: return "下载中 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .downloading: return "下载中 · \(progress)"
+        case .repairing: return "正在修复 · \(progress)"
+        case .damaged: return "存在损坏页面 · \(progress)"
+        case .partial: return "部分下载 · \(progress)"
         case .queued: return "等待下载"
-        case .paused: return "已暂停 · \(item.pagesSaved)/\(chapter.pageCount) 页"
+        case .paused: return "已暂停 · \(progress)"
+        case .outdated: return "下载版本已过期 · 已保留旧版"
+        case .legacy: return "旧下载 · 版本未确认"
         case .failed(let message): return "下载失败。\(message)"
         }
     }
 
     private func downloadActionTitle(_ chapter: PocketChapter) -> String? {
-        if connection.downloads.isDownloaded(chapter.id) { return "删除下载" }
+        if connection.downloads.isDownloaded(chapter) { return "删除下载" }
         if connection.downloads.isDownloading(chapter.id) { return "暂停下载" }
         guard !chapter.isEPUB, chapter.pageCount > 0, connection.profile?.account.canStreamPages == true else { return nil }
-        return connection.downloads.items.contains { $0.id == chapter.id } ? "继续下载" : "下载章节"
+        guard let item = connection.downloads.items.first(where: { $0.id == chapter.id }) else { return "下载章节" }
+        return switch connection.downloads.status(for: item, currentChapter: chapter) {
+        case .outdated, .legacy: "下载当前版本"
+        case .damaged: "修复损坏页"
+        case .failed: "重试下载"
+        default: "继续下载"
+        }
     }
 
     private func performDownloadAction(_ chapter: PocketChapter) {
-        if connection.downloads.isDownloaded(chapter.id) {
+        if connection.downloads.isDownloaded(chapter) {
             removingDownload = chapter
         } else if connection.downloads.isDownloading(chapter.id) {
             connection.downloads.pause(chapter.id)
         } else {
-            connection.downloads.download(manga, chapter: chapter) { chapter, number in
-                try await connection.downloadPage(chapter, number: number)
-            }
+            connection.downloads.download(
+                manga,
+                chapter: chapter,
+                loadChapter: { chapter in try await connection.offlineDownloadChapter(chapter) },
+                loadPage: { chapter, number in try await connection.downloadPage(chapter, number: number) }
+            )
         }
     }
 }

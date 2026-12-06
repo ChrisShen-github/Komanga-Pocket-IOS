@@ -5,6 +5,7 @@ final class PocketImageRequests {
     private struct Request {
         let id = UUID()
         let load: @MainActor () async throws -> Data
+        var isPrefetch: Bool
         var waiters: [UUID: CheckedContinuation<Data, Error>] = [:]
     }
 
@@ -28,6 +29,7 @@ final class PocketImageRequests {
     func data(
         for seriesID: String,
         scope: PocketProgressScope,
+        isPrefetch: Bool = false,
         load: @escaping @MainActor () async throws -> Data
     ) async throws -> Data {
         try Task.checkCancellation()
@@ -45,8 +47,10 @@ final class PocketImageRequests {
                     return
                 }
                 if requests[seriesID] == nil {
-                    requests[seriesID] = Request(load: load)
+                    requests[seriesID] = Request(load: load, isPrefetch: isPrefetch)
                     queue.append(seriesID)
+                } else if !isPrefetch {
+                    requests[seriesID]?.isPrefetch = false
                 }
                 requests[seriesID]?.waiters[waiterID] = continuation
                 startQueuedRequests()
@@ -84,11 +88,12 @@ final class PocketImageRequests {
 
     private func startQueuedRequests() {
         while active.count < maximumActiveRequests, !queue.isEmpty {
-            let seriesID = queue.removeFirst()
+            let index = queue.firstIndex { requests[$0]?.isPrefetch == false } ?? queue.startIndex
+            let seriesID = queue.remove(at: index)
             guard let request = requests[seriesID] else { continue }
             let requestID = request.id
             let load = request.load
-            active[requestID] = Task { [weak self] in
+            active[requestID] = Task(priority: request.isPrefetch ? .utility : nil) { [weak self] in
                 let result: Result<Data, Error>
                 do {
                     try Task.checkCancellation()
