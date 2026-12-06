@@ -82,4 +82,10 @@ PRODUCT_BUNDLE_IDENTIFIER = com.example.komangapocket
 - **能看到封面，点进去读不了**。检查 Komga 账号能否访问该库，以及是否允许页面串流。
 - **已下载的章节有页读不出来**。在「我的 → 下载」查看章节状态。可以联网修复损坏的页面，服务器换过文件时也可以重新下载。
 
-Komanga Pocket 是独立的 Komga 客户端。截图中的漫画作品及封面版权归各自权利人。
+Komanga Pocket 是独立的 Komga 客户端。
+
+## 开源许可证
+
+Komanga Pocket 源码采用 [GNU 通用公共许可证第 3 版（GPL-3.0-only）](LICENSE)。
+
+Komanga Pocket 的应用名称、App 图标和仓库中的漫画截图不在本项目的 GPL 授权范围内。截图中的漫画作品及封面版权归各自权利人。
