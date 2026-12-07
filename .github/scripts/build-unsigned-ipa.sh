@@ -18,6 +18,7 @@ if [[ -n "$(/usr/bin/find "$source" \( -type l -o -name '*.local.xcconfig' \) -p
     exit 3
 fi
 
+# Keep Swift package diagnostics from embedding absolute source paths.
 if ! /usr/bin/xcodebuild \
     -project "$source/KomangaPocket.xcodeproj" -scheme KomangaPocket \
     -configuration Release -destination 'generic/platform=iOS' \
@@ -25,6 +26,7 @@ if ! /usr/bin/xcodebuild \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 'CODE_SIGN_IDENTITY=' \
     'DEVELOPMENT_TEAM=' 'PROVISIONING_PROFILE=' 'PROVISIONING_PROFILE_SPECIFIER=' \
     PRODUCT_BUNDLE_IDENTIFIER=org.komangapocket.reader 'KOMANGA_APP_AUTHOR=' \
+    'OTHER_SWIFT_FLAGS=$(inherited) -Xfrontend -enable-experimental-concise-pound-file' \
     GCC_GENERATE_DEBUGGING_SYMBOLS=NO DEBUG_INFORMATION_FORMAT=dwarf \
     build >"$stage/build.log" 2>&1
 then
