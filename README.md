@@ -8,15 +8,15 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 
 这是一个用 **Swift 6** 写的原生 iOS / iPadOS App。**SwiftUI** 负责界面，**UIKit** 负责阅读器的翻页和双指缩放。iPhone 用底部导航，iPad 的宽窗口会展开侧栏和更宽的漫画网格，两边都支持浅色和深色外观。
 
-**0.1.11 · Build 12**　|　**iOS / iPadOS 17.0 起**
+**0.1.13 · Build 14**　|　**iOS / iPadOS 17.0 起**
 
 [查看安卓版](https://github.com/ChrisShen-github/Komanga-Pocket-Android)
 
 ## 下载
 
-[下载 Komanga Pocket](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases)
+[下载 0.1.13 无签名 IPA](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases/download/v0.1.13/Komanga-Pocket-IOS-0.1.13-Build14-unsigned.ipa) · [查看所有版本](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases)
 
-在对应版本的 **Assets** 中下载 `.ipa`。安装到 iPhone 或 iPad 前，需要使用自己的开发证书签名。
+安装到 iPhone 或 iPad 前，需要使用自己的开发证书签名。
 
 ## 截图
 
@@ -57,15 +57,16 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 | 换一种翻页方式 | 阅读时轻点屏幕中间打开工具栏。在阅读设置里选择单页、双页或连续滚动。单页和双页可选从右向左或从左向右，也可选滑动或边缘点按。 |
 | 查页码或做书签 | 工具栏可跳页、切换章节和加书签。双指可以缩放画面。 |
 | 出门前下载 | 在详情页打开章节右侧的更多菜单，选「下载章节」。等「我的 → 下载」显示完成，就可以离线读这一章。 |
+| 阅读文字 EPUB | 从详情页打开 EPUB，轻点正文呼出工具栏。可切换章节、搜索正文和调整排版，长按文字可以高亮、加下划线或写笔记。 |
 
-阅读器会预载相邻页，也会缓存读过的页面。收藏夹、书签和阅读统计保存在本机。目前阅读器支持图片页，EPUB 暂未支持。
+漫画阅读器会预载相邻页，也会缓存读过的页面。收藏夹、书签、标注和阅读统计保存在本机。
 
 ## 技术栈
 
 | 模块 | 实现 |
 | --- | --- |
 | 原生界面 | SwiftUI 根据窗口可用宽度调整导航和漫画网格。 |
-| 阅读器 | UIKit 的 `UIScrollView` 处理跟手翻页和双指缩放。 |
+| 阅读器 | UIKit 的 `UIScrollView` 处理漫画的跟手翻页和双指缩放。文字 EPUB 使用 Readium Swift Toolkit 渲染。 |
 | 图片与离线 | 用 Swift Concurrency 预载相邻页，预解码并缓存图片供翻阅时复用。下载页用 ImageIO 校验。 |
 | Komga 连接 | 通过 `URLSession` 读取漫画和同步进度，账号密码与 API Key 保存在系统钥匙串。 |
 
@@ -74,7 +75,7 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 需要一台 Mac。已验证的开发环境为 **Xcode 26.3**。
 
 ```sh
-git clone --branch release/0.1.11 https://github.com/ChrisShen-github/Komanga-Pocket-IOS.git
+git clone --branch v0.1.13 https://github.com/ChrisShen-github/Komanga-Pocket-IOS.git
 cd Komanga-Pocket-IOS
 open KomangaPocket.xcodeproj
 ```
