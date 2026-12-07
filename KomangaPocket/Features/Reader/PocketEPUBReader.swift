@@ -429,19 +429,6 @@ struct PocketEPUBReader: View {
 
     private var searchResults: some View {
         List {
-            if model.searching {
-                ProgressView("正在搜索…")
-                    .tint(PocketTheme.accent)
-                    .listRowBackground(PocketTheme.paper)
-            } else if model.searchFailed {
-                ContentUnavailableView("搜索暂时失败", systemImage: "magnifyingglass",
-                                       description: Text("检查连接或更换关键字后重试。"))
-                    .listRowBackground(PocketTheme.paper)
-            } else if model.searchResults.isEmpty {
-                ContentUnavailableView(searchTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "在书中搜索" : "没有找到内容",
-                                       systemImage: "magnifyingglass")
-                    .listRowBackground(PocketTheme.paper)
-            }
             ForEach(model.searchResults) { hit in
                 Button {
                     panel = nil
@@ -460,6 +447,27 @@ struct PocketEPUBReader: View {
         }
         .scrollContentBackground(.hidden)
         .accessibilityIdentifier("epub-reader-search-results")
+        .overlay {
+            if model.searching {
+                HStack(spacing: PocketSpacing.xs) {
+                    ProgressView()
+                        .tint(PocketTheme.accent)
+                        .accessibilityHidden(true)
+                    Text("正在搜索…")
+                        .font(.subheadline)
+                        .foregroundStyle(PocketTheme.secondaryInk)
+                        .accessibilityIdentifier("epub-reader-search-loading")
+                }
+                .padding(.horizontal, PocketSpacing.page)
+                .multilineTextAlignment(.center)
+            } else if model.searchFailed {
+                ContentUnavailableView("搜索暂时失败", systemImage: "magnifyingglass",
+                                       description: Text("检查连接或更换关键字后重试。"))
+            } else if model.searchResults.isEmpty {
+                ContentUnavailableView(searchTerm.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "在书中搜索" : "没有找到内容",
+                                       systemImage: "magnifyingglass")
+            }
+        }
     }
 
     private func editNote(_ annotation: PocketEPUBAnnotation) {
