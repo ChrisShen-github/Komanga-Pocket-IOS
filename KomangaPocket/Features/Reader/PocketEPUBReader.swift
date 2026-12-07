@@ -1111,10 +1111,15 @@ private final class PocketEPUBReaderModel: EPUBNavigatorDelegate {
         if (0.25...0.75).contains(position) {
             controlsVisible.toggle()
         } else if edgeTurns && !reader.presentation.scroll && (position < 0.20 || position > 0.80) {
-            let options = NavigatorGoOptions(animated: !reduceMotion)
+            let tappedLeft = position < 0.20
+            let forward = reader.presentation.readingProgression == .rtl ? tappedLeft : !tappedLeft
+            let animated = !reduceMotion
             Task {
-                if position < 0.2 { await reader.goLeft(options: options) }
-                else { await reader.goRight(options: options) }
+                if forward {
+                    await reader.goForward(options: .init(animated: animated))
+                } else {
+                    await reader.goBackward(options: .init(animated: animated))
+                }
             }
         }
     }
