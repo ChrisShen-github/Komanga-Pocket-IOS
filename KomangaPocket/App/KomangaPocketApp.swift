@@ -43,7 +43,6 @@ struct KomangaPocketApp: App {
                 PocketServerConnectionSheet(connection: connection, initialAddress: connection.initialAddress)
             }
             .background(PocketTheme.canvas.ignoresSafeArea())
-            .preferredColorScheme(appearance.colorScheme)
             .tint(PocketTheme.accent)
             .task(id: demoScreen == nil) {
                 if demoScreen == nil { await connection.restore() }
@@ -71,6 +70,8 @@ struct KomangaPocketApp: App {
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active { connection.downloads.resumeAfterForeground() }
             }
+            .modifier(PocketLockGate())
+            .preferredColorScheme(appearance.colorScheme)
         }
     }
 

@@ -99,6 +99,7 @@ struct PocketAccountView: View {
                     .background(PocketTheme.canvas)
                     .navigationTitle("外观")
                 }
+                PocketLockSetting()
                 NavigationLink("阅读偏好") {
                     Form {
                         Picker("阅读模式", selection: $readerMode) {

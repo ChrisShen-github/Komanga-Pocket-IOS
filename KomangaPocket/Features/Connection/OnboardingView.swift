@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 struct OnboardingView: View {
-    private static let appIcon: UIImage? = {
+    static let appIcon: UIImage? = {
         for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
             guard let icons = Bundle.main.object(forInfoDictionaryKey: key) as? [String: Any],
                   let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
