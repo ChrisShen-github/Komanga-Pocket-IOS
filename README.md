@@ -8,13 +8,13 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 
 这是一个用 **Swift 6** 写的原生 iOS / iPadOS App。**SwiftUI** 负责界面，**UIKit** 负责阅读器的翻页和双指缩放。iPhone 用底部导航，iPad 的宽窗口会展开侧栏和更宽的漫画网格，两边都支持浅色和深色外观。
 
-**0.1.13 · Build 14**　|　**iOS / iPadOS 17.0 起**
+**0.1.15 · Build 16**　|　**iOS / iPadOS 17.0 起**
 
 [查看安卓版](https://github.com/ChrisShen-github/Komanga-Pocket-Android)
 
 ## 下载
 
-[下载 0.1.13 无签名 IPA](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases/download/v0.1.13/Komanga-Pocket-IOS-0.1.13-Build14-unsigned.ipa) · [查看所有版本](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases)
+[下载 0.1.15 无签名 IPA](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases/download/v0.1.15/Komanga-Pocket-IOS-0.1.15-Build16-unsigned.ipa) · [更新说明](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases/tag/v0.1.15) · [查看所有版本](https://github.com/ChrisShen-github/Komanga-Pocket-IOS/releases)
 
 安装到 iPhone 或 iPad 前，需要使用自己的开发证书签名。
 
@@ -61,6 +61,12 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 
 漫画阅读器会预载相邻页，也会缓存读过的页面。收藏夹、书签、标注和阅读统计保存在本机。
 
+## 应用锁
+
+在「我的 → 设置」里打开「应用锁」。这项设置默认关闭，iPhone 和 iPad 可以分别开启。
+
+开启后，打开 App 或从后台切回来时需要验证身份。可以用面容 ID、触控 ID，也可以在锁屏页点「使用设备密码」。切到其他 App 时，后台预览会隐藏阅读内容，解锁后可以接着读。
+
 ## 技术栈
 
 | 模块 | 实现 |
@@ -69,13 +75,14 @@ Komanga Pocket 是给自建 Komga 漫画库用的 iPhone 和 iPad 阅读器。�
 | 阅读器 | UIKit 的 `UIScrollView` 处理漫画的跟手翻页和双指缩放。文字 EPUB 使用 Readium Swift Toolkit 渲染。 |
 | 图片与离线 | 用 Swift Concurrency 预载相邻页，预解码并缓存图片供翻阅时复用。下载页用 ImageIO 校验。 |
 | Komga 连接 | 通过 `URLSession` 读取漫画和同步进度，账号密码与 API Key 保存在系统钥匙串。 |
+| 应用锁 | 使用 Apple 的 `LocalAuthentication` 和 `Security` 框架。设备密码由系统验证，App 不读取或保存密码。 |
 
 ## 从源码运行
 
 需要一台 Mac。已验证的开发环境为 **Xcode 26.3**。
 
 ```sh
-git clone --branch v0.1.13 https://github.com/ChrisShen-github/Komanga-Pocket-IOS.git
+git clone --branch v0.1.15 https://github.com/ChrisShen-github/Komanga-Pocket-IOS.git
 cd Komanga-Pocket-IOS
 open KomangaPocket.xcodeproj
 ```
