@@ -136,6 +136,18 @@ private struct LockScreen: View {
                     .buttonStyle(PocketPrimaryButtonStyle(isLoading: lock.busy))
                     .disabled(lock.busy || !lock.locked)
                     .padding(.top, PocketSpacing.xs)
+                    Button(action: { lock.unlock(using: .passcode) }) {
+                        Text("使用设备密码")
+                            .font(PocketTypography.metadata.weight(.medium))
+                            .foregroundStyle(PocketTheme.accent)
+                            .frame(minWidth: 132, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PocketPressStyle())
+                    .accessibilityIdentifier("app-lock-passcode")
+                    .disabled(lock.busy || !lock.locked)
+                    .opacity(lock.busy ? 0 : 1)
+                    .accessibilityHidden(lock.busy)
                 }
                 .multilineTextAlignment(.center)
                 .padding(PocketSpacing.lg)
@@ -154,10 +166,6 @@ struct PocketLockSetting: View {
         Toggle(isOn: Binding(get: { lock.enabled }, set: { lock.setEnabled($0) })) {
             VStack(alignment: .leading, spacing: PocketSpacing.xxs) {
                 Text("应用锁")
-                Text("打开应用或从后台返回时，使用面容 ID、触控 ID 或设备密码解锁。")
-                    .font(.footnote)
-                    .foregroundStyle(PocketTheme.secondaryInk)
-                    .fixedSize(horizontal: false, vertical: true)
                 if let message = lock.message {
                     Text(message).font(.footnote).foregroundStyle(PocketTheme.errorInk)
                 }

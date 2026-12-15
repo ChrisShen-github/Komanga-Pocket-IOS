@@ -4,10 +4,13 @@ import LocalAuthentication
 @MainActor
 private final class AuthenticationStub: PocketDeviceAuthentication {
     var invalidated = false
+    var method: PocketVerification?
     var reply: (@MainActor @Sendable (Bool, LAError.Code?) -> Void)?
 
-    func verify(reason: String, completion: @escaping @MainActor @Sendable (Bool, LAError.Code?) -> Void) {
+    func verify(_ method: PocketVerification, reason: String,
+                completion: @escaping @MainActor @Sendable (Bool, LAError.Code?) -> Void) {
         precondition(!reason.isEmpty)
+        self.method = method
         reply = completion
     }
 
@@ -51,15 +54,49 @@ struct AppLockChecks {
         let launch = makeLock()
         precondition(launch.locked && launch.covered)
         launch.activate()
+        precondition(requests.last!.method == .biometrics)
         launch.deactivate()
         requests.last!.reply!(false, .userCancel)
+        precondition(requests.count == 3 && launch.covered)
         launch.activate()
-        precondition(requests.count == 3 && launch.covered && !launch.busy)
-        launch.unlock()
+        precondition(requests.count == 4 && requests.last!.method == .passcode && launch.locked)
+        requests.last!.reply!(false, .userCancel)
+        launch.deactivate()
+        launch.activate()
+        precondition(requests.count == 4 && launch.covered && !launch.busy)
+        for error: LAError.Code in [.userFallback, .authenticationFailed, .biometryLockout,
+                                    .biometryNotEnrolled, .biometryNotAvailable] {
+            launch.unlock()
+            let biometric = requests.last!
+            biometric.reply!(false, error)
+            precondition(requests.last!.method == .passcode && launch.covered)
+            biometric.reply!(true, nil)
+            precondition(launch.locked)
+            requests.last!.reply!(false, .userCancel)
+            precondition(launch.covered && !launch.busy)
+        }
+        launch.unlock(using: .passcode)
+        precondition(requests.last!.method == .passcode)
         requests.last!.reply!(false, .authenticationFailed)
         precondition(launch.covered && launch.message != nil)
+        launch.unlock(using: .passcode)
+        requests.last!.reply!(true, nil)
+        precondition(!launch.covered)
+        launch.background()
+        launch.activate()
+        requests.last!.reply!(false, .systemCancel)
+        precondition(launch.covered && !launch.busy)
         launch.unlock()
+        launch.deactivate()
+        requests.last!.reply!(false, .userCancel)
+        launch.background()
+        launch.activate()
+        precondition(requests.last!.method == .biometrics)
+        requests.last!.reply!(false, .userCancel)
+        precondition(requests.last!.method == .passcode)
         let stale = requests.last!
+        launch.unlock()
+        precondition(requests.last === stale)
         launch.background()
         launch.activate()
         stale.reply!(true, nil)
@@ -68,8 +105,9 @@ struct AppLockChecks {
         precondition(!launch.covered && !launch.locked)
 
         launch.setEnabled(false)
+        precondition(requests.last!.method == .owner)
         requests.last!.reply!(false, .userCancel)
-        precondition(launch.enabled && makeLock().locked)
+        precondition(launch.enabled && makeLock().locked && !launch.busy)
         launch.setEnabled(false)
         let abortedDisable = requests.last!
         launch.background()
